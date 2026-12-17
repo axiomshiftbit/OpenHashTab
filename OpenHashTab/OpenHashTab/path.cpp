@@ -79,7 +79,13 @@ ProcessedFileList ProcessEverything(std::list<std::wstring> list, const Settings
   pfl.sumfile_type = -2;
   if (list.empty())
     return pfl;
-  std::list<std::pair<std::wstring, std::vector<uint8_t>>> fsl_absolute;
+  const auto expectation = [](FileSum& sum, int extension) {
+    const int label = sum.algorithm;
+    const bool conflict = label >= 0 && ((extension >= 0 && label != extension) ||
+        sum.second.size() != LegacyHashAlgorithm::Algorithms()[label].GetSize());
+    return ProcessedFileList::ExpectedHash{label >= 0 ? label : extension, std::move(sum.second), conflict};
+  };
+  std::list<std::pair<std::wstring, ProcessedFileList::ExpectedHash>> fsl_absolute;
 
   if (list.size() == 1) {
     auto& file = *list.begin();
@@ -95,37 +101,19 @@ ProcessedFileList ProcessEverything(std::list<std::wstring> list, const Settings
     if (handle != INVALID_HANDLE_VALUE) {
       FileSumList fsl;
       // we ignore the error returned, result will just be empty
-      TryParseSumFile(handle, fsl);
+      TryParseSumFile(handle, fsl, file);
       CloseHandle(handle);
-      size_t has_at_least_one_filename = false;
-      for (auto& filesum : fsl) {
-        if (!filesum.first.empty()) {
-          has_at_least_one_filename = true;
-          break;
-        }
-      }
-      if (has_at_least_one_filename) {
-        pfl.sumfile_type = -1;
-        auto extension = PathFindExtensionW(sumfile_path);
-        if (*extension == L'.') {
-          ++extension;
-          const auto ext_char = utl::WideToUTF8(extension);
-          for (const auto& algo : LegacyHashAlgorithm::Algorithms())
-            for (auto ext = algo.GetExtensions(); *ext; ++ext)
-              if (0 == _stricmp(*ext, ext_char.c_str()))
-                pfl.sumfile_type = algo.Idx();
-        }
-
+      if (std::any_of(fsl.begin(), fsl.end(), [](const auto& sum) { return !sum.first.empty(); })) {
+        pfl.sumfile_type = SumFileAlgorithm(file);
         for (auto& filesum : fsl) {
           // we disallow no filename when sumfile is main file
           if (filesum.first.empty())
             continue;
 
           const auto path = (std::filesystem::path{sumfile_base_path}
-                             / utl::UTF8ToWide(filesum.first.c_str())).wstring();
+                             / utl::UTF8ToWide(filesum.first.c_str())).lexically_normal().wstring();
 
-          // absolutize paths we found in the sumfile
-          fsl_absolute.emplace_back(path, std::move(filesum.second));
+          fsl_absolute.emplace_back(path, expectation(filesum, pfl.sumfile_type));
         }
 
         if (!settings->hash_sumfile_too)
@@ -156,7 +144,7 @@ ProcessedFileList ProcessEverything(std::list<std::wstring> list, const Settings
     pfl.base_path = NormalizePath(pfl.base_path);
   }
 
-  for (const auto& entry : fsl_absolute) {
+  for (auto& entry : fsl_absolute) {
     const auto normalized = NormalizePath(entry.first);
 
     std::wstring relative_path;
@@ -168,7 +156,7 @@ ProcessedFileList ProcessEverything(std::list<std::wstring> list, const Settings
 
     auto& fi = pfl.files[normalized];
     fi.relative_path = std::move(relative_path);
-    fi.expected_hashes.push_back({pfl.sumfile_type, entry.second});
+    fi.expected_hashes.push_back(std::move(entry.second));
   }
 
   for (const auto& file : list) {
@@ -221,11 +209,11 @@ not_a_directory:
             if (handle != INVALID_HANDLE_VALUE) {
               FileSumList fsl;
               // we ignore the error returned, result will just be empty
-              TryParseSumFile(handle, fsl);
+              TryParseSumFile(handle, fsl, sumfile_path, nullptr, true);
               CloseHandle(handle);
               for (auto& sum : fsl)
                 if (SidecarEntryNamesFile(sum.first, normalized))
-                  fi.expected_hashes.push_back({static_cast<int>(i), std::move(sum.second)});
+                  fi.expected_hashes.push_back(expectation(sum, static_cast<int>(i)));
             }
           }
         }

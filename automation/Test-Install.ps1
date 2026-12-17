@@ -15,6 +15,9 @@ $installer = New-Object -ComObject WindowsInstaller.Installer
 $logDirectory = Join-Path $root 'msi-logs'
 $null = New-Item -ItemType Directory $logDirectory -Force
 $clsid = '{23B5BDD4-7669-42B8-9CDC-BEEBC8A5BAA9}'
+$classes = if ($InstallScope -eq 'Machine') { 'Registry::HKEY_LOCAL_MACHINE\Software\Classes' } else { 'Registry::HKEY_CURRENT_USER\Software\Classes' }
+$installedFiles = @()
+$registeredExtensions = @()
 Add-Type -Path "$PSScriptRoot\TestListViewReader.cs"
 function Assert-DisplayedHash([Diagnostics.Process]$Process) {
     $expected = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
@@ -46,7 +49,7 @@ function Read-MsiProperty([string]$Path, [string]$Name) {
     [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
     return $value
 }
-function Run-Msi([string]$Arguments, [string]$Name, [int[]]$Expected = @(0, 3010)) {
+function Run-Msi([string]$Arguments, [string]$Name, [int[]]$Expected = @(0, 3010), [string]$Reason) {
     $log = Join-Path $logDirectory "$Name.log"
     $process = Start-Process msiexec.exe -ArgumentList "$Arguments /qn /norestart /l*v `"$log`"" -PassThru
     if (-not $process.WaitForExit(180000)) { $process.Kill(); throw "MSI timeout: $Name" }
@@ -54,27 +57,99 @@ function Run-Msi([string]$Arguments, [string]$Name, [int[]]$Expected = @(0, 3010
         Get-Content $log -Tail 70 | Write-Host
         throw "MSI $Name failed: $($process.ExitCode)"
     }
+    if ($Reason -and $process.ExitCode -eq 1603 -and -not (Select-String -LiteralPath $log -SimpleMatch $Reason -Quiet)) {
+        throw "MSI $Name failed without the expected reason: $Reason"
+    }
     Write-Host "PASS: MSI $Name ($($process.ExitCode))"
 }
-function Assert-Installed([string]$Scope, [string]$Product) {
-    if ($installer.ProductState($Product) -ne 5) { throw "Product is not installed: $Scope" }
-    $hive = if ($Scope -eq 'Machine') { 'Registry::HKEY_LOCAL_MACHINE' } else { 'Registry::HKEY_CURRENT_USER' }
-    $key = "$hive\Software\Classes\CLSID\$clsid\InprocServer32"
-    if (-not (Test-Path $key)) { throw "COM registration missing: $key" }
-    $dll = (Get-Item $key).GetValue('')
-    if (-not (Test-Path $dll)) { throw "Registered DLL missing: $dll" }
-    if ((Get-Item $dll).VersionInfo.FileVersion -notlike "$version*") { throw 'Installed binary version differs from VERSION.' }
-    $directory = Split-Path $dll
-    $shellSource = "$root\binaries\oht-$Architecture\Tests\ShellTests.exe"
-    $shellTarget = "$logDirectory\ShellTests.exe"
-    if (-not (Test-Path $shellTarget)) { Copy-Item $shellSource $shellTarget }
-    if ((Get-FileHash $shellSource).Hash -ne (Get-FileHash $shellTarget).Hash) {
-        throw 'Shell test copy differs from the verified original.'
+function Assert-Binary([string]$Path, [string]$Platform) {
+    $info = (Get-Item -LiteralPath $Path).VersionInfo
+    $numeric = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart).$($info.FilePrivatePart)"
+    if ($numeric -ne "$version.0" -or $info.FileVersion -notin @($version, "$version.0")) {
+        throw "Installed binary version differs from VERSION: $Path"
     }
-    & "$logDirectory\ShellTests.exe" "$dll" | Write-Host
-    if ($LASTEXITCODE -ne 0) { throw 'Registered shell extension tests failed.' }
+    $reference = Join-Path "$root\binaries\oht-$Platform" (Split-Path $Path -Leaf)
+    if ((Get-FileHash $Path).Hash -ne (Get-FileHash $reference).Hash) {
+        throw "Installed binary differs from the tested build: $Path"
+    }
+}
+function Get-RegisteredDll([Microsoft.Win32.RegistryView]$View) {
+    $hive = if ($InstallScope -eq 'Machine') { 'LocalMachine' } else { 'CurrentUser' }
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, $View)
+    try {
+        $key = $base.OpenSubKey("Software\Classes\CLSID\$clsid\InprocServer32")
+        if ($key) {
+            try { return $key.GetValue('') } finally { $key.Dispose() }
+        }
+    } finally { $base.Dispose() }
+}
+function Assert-Integration([bool]$Enabled, [string]$Directory) {
+    foreach ($handler in 'PropertySheetHandlers','ContextMenuHandlers') {
+        if ((Test-Path "$classes\AllFilesystemObjects\shellex\$handler\$clsid") -ne $Enabled) {
+            throw "Unexpected Explorer registration: $handler"
+        }
+    }
+    $types = "$classes\Applications\StandaloneStub.exe\SupportedTypes"
+    if ($Enabled) {
+        $script:registeredExtensions = (Get-Item $types).GetValueNames()
+        if ($registeredExtensions.Count -ne 80) { throw 'Incomplete list of registered checksum formats.' }
+    } elseif ((Test-Path $types) -and (Get-Item $types).ValueCount) { throw 'Unexpected OpenHashTab file associations.' }
+    foreach ($ext in $registeredExtensions) {
+        $id = "OpenHashTab$ext"
+        $open = "$classes\$id\shell\open\command"
+        $with = Get-Item "$classes\$ext\OpenWithProgids" -ErrorAction SilentlyContinue
+        if (($null -ne $with -and $with.GetValueNames() -contains $id) -ne $Enabled) {
+            throw "Unexpected OpenWithProgids entry: $ext"
+        }
+        if ($Enabled) {
+            if ((Get-Item $open).GetValue('') -ne ('"' + (Join-Path $Directory 'StandaloneStub.exe') + '" "%1"') -or
+                (Get-Item "$classes\$ext").GetValue('') -ne $id) { throw "Unexpected checksum command: $ext" }
+        } else {
+            $key = Get-Item "$classes\$ext" -ErrorAction SilentlyContinue
+            if ((Test-Path $open) -or ($key -and $key.GetValue('') -eq $id)) { throw "Stale association: $ext" }
+        }
+    }
+}
+function Assert-Installed([string]$Scope, [string]$Product, [switch]$Minimal) {
+    if ($installer.ProductState($Product) -ne 5) { throw "Product is not installed: $Scope" }
+    $dll = Get-RegisteredDll Registry64
+    $dll32 = Get-RegisteredDll Registry32
+    if (-not $dll -or -not $dll32) { throw "Missing COM registration: $Scope" }
+    Assert-Binary $dll $Architecture
+    Assert-Binary $dll32 x86
+    $directory = Split-Path $dll
+    $directory32 = Split-Path $dll32
+    $script:installedFiles = @(($directory, $directory32) | Select-Object -Unique |
+        ForEach-Object { Get-ChildItem -LiteralPath $_ -File } | Select-Object -ExpandProperty FullName)
+    Assert-Integration (!$Minimal) $directory
+    foreach ($flavor in 'SSE2','AVX2','AVX512','ARM64') {
+        $needed = ($Architecture -eq 'arm64') -eq ($flavor -eq 'ARM64')
+        if ((Test-Path "$directory\AlgorithmsDll_$flavor.dll") -ne $needed -or
+            (Test-Path "$directory\AlgorithmsDll_$flavor.pdb") -ne ($needed -and $Minimal)) {
+            throw "Unexpected algorithm files for $flavor"
+        }
+    }
+    $cli = Join-Path $directory 'OpenHashTabCLI.exe'
+    if ((& $cli --version) -ne $version -or $LASTEXITCODE -ne 0) { throw 'Installed CLI version mismatch.' }
     $sample = Join-Path $logDirectory 'sample with spaces.txt'
     [IO.File]::WriteAllText($sample, 'abc')
+    $digest = (Get-FileHash $sample).Hash.ToLowerInvariant()
+    $report = & $cli hash $sample | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $report.results[0].actual -ne $digest) { throw 'Installed CLI hash mismatch.' }
+    foreach ($platform in @($Architecture, 'x86')) {
+        $module = if ($platform -eq 'x86') { $dll32 } else { $dll }
+        $source = "$root\binaries\oht-$platform\Tests\ShellTests.exe"
+        $target = Join-Path (New-Item -ItemType Directory "$logDirectory\$platform" -Force).FullName 'ShellTests.exe'
+        if (-not (Test-Path $target)) { Copy-Item $source $target }
+        if ((Get-FileHash $source).Hash -ne (Get-FileHash $target).Hash) { throw 'Shell test binary mismatch.' }
+        & $target $module | Write-Host
+        if ($LASTEXITCODE -ne 0) { throw "Registered shell extension tests failed: $platform" }
+    }
+    if (!$Minimal) {
+        $list = Join-Path $logDirectory 'sample list.sha256'
+        [IO.File]::WriteAllText($list, "$digest *sample with spaces.txt`n")
+        $sample = $list
+    }
     $process = Start-Process (Join-Path $directory 'StandaloneStub.exe') -ArgumentList "`"$sample`"" -PassThru
     try {
         $opened = $false
@@ -97,7 +172,15 @@ function Assert-Installed([string]$Scope, [string]$Product) {
     return $directory
 }
 function Assert-Removed([string]$Product) {
-    if ($installer.ProductState($Product) -eq 5) { throw "Product remains installed: $Product" }
+    if ($installer.ProductState($Product) -ne -1) { throw "Product remains registered: $Product" }
+}
+function Assert-Uninstalled([string]$Product) {
+    Assert-Removed $Product
+    if ((Get-RegisteredDll Registry64) -or (Get-RegisteredDll Registry32)) { throw 'Stale COM registration.' }
+    Assert-Integration $false
+    foreach ($file in $installedFiles) {
+        if (Test-Path -LiteralPath $file) { throw "Uninstall left a file behind: $file" }
+    }
 }
 if ($InstallScope -eq 'Both') {
     & $PSCommandPath -Stage $Stage -Architecture $Architecture -InstallScope Machine
@@ -108,8 +191,8 @@ if ($InstallScope -eq 'Both') {
 }
 if ($Stage -ne 'AfterReboot') {
     $wrongArch = if ($Architecture -eq 'x64') { 'ARM64' } else { 'x64' }
-    $wrongPackage = (Get-Item "$root\installers\OpenHashTab_Machine_$wrongArch.msi").FullName
-    Run-Msi "/i `"$wrongPackage`"" 'wrong-architecture-rejected' @(1603, 1633)
+    $wrongPackage = (Get-Item "$root\installers\OpenHashTab_${InstallScope}_$wrongArch.msi").FullName
+    Run-Msi "/i `"$wrongPackage`"" 'wrong-architecture-rejected' @(1603, 1633) 'This architecture is not supported by this install package!'
 }
 foreach ($scope in @($InstallScope)) {
     $package = (Get-Item "$root\installers\OpenHashTab_${scope}_${Architecture}.msi").FullName
@@ -120,7 +203,7 @@ foreach ($scope in @($InstallScope)) {
         if ($scope -eq 'Machine') {
             $null = Assert-Installed $scope $product
             Run-Msi "/x $product" 'machine-uninstall-after-reboot'
-            Assert-Removed $product
+            Assert-Uninstalled $product
         }
         continue
     }
@@ -142,22 +225,38 @@ foreach ($scope in @($InstallScope)) {
     Run-Msi "/fa $product" "$scope-repair"
     if (-not (Test-Path $stub)) { throw 'Repair did not restore the deleted executable.' }
     $null = Assert-Installed $scope $product
-    Run-Msi "/i `"$oldPackage`"" "$scope-downgrade-rejected" @(1603)
+    Run-Msi "/i `"$oldPackage`"" "$scope-downgrade-rejected" @(1603) 'A newer version of OpenHashTab is already installed.'
     $null = Assert-Installed $scope $product
     Run-Msi "/x $product" "$scope-uninstall"
-    Assert-Removed $product
-    if (Test-Path $stub) { throw 'Uninstall left the application executable behind.' }
+    Assert-Uninstalled $product
 
-    $released = (Get-Item "$root\baseline\released-3.1.2\OpenHashTab_${scope}_${Architecture}.msi").FullName
-    $releasedProduct = Read-MsiProperty $released 'ProductCode'
-    if ((Read-MsiProperty $released 'ProductVersion') -ne '3.1.2') { throw 'Expected the published 3.1.2 installer.' }
-    Run-Msi "/i `"$released`"" "$scope-3.1.2-baseline"
-    if ($installer.ProductState($releasedProduct) -ne 5) { throw 'The published 3.1.2 MSI did not install.' }
-    Run-Msi "/i `"$package`"" "$scope-upgrade-from-3.1.2"
-    Assert-Removed $releasedProduct
-    $null = Assert-Installed $scope $product
-    Run-Msi "/x $product" "$scope-uninstall-after-3.1.2-upgrade"
-    Assert-Removed $product
+    foreach ($previous in '3.1.2', '3.1.3') {
+        $released = (Get-Item "$root\baseline\released-$previous\OpenHashTab_${scope}_${Architecture}.msi").FullName
+        $releasedProduct = Read-MsiProperty $released 'ProductCode'
+        if ((Read-MsiProperty $released 'ProductVersion') -ne $previous) { throw "Expected published $previous installer." }
+        Run-Msi "/i `"$released`"" "$scope-$previous-baseline"
+        if ($installer.ProductState($releasedProduct) -ne 5) { throw "The published $previous MSI did not install." }
+        Run-Msi "/i `"$package`"" "$scope-upgrade-from-$previous"
+        Assert-Removed $releasedProduct
+        $null = Assert-Installed $scope $product
+        Run-Msi "/x $product" "$scope-uninstall-after-$previous-upgrade"
+        Assert-Uninstalled $product
+    }
+    # A custom install must leave the test machine's existing association untouched.
+    $extension = "$classes\.k12-264"
+    $created = !(Test-Path $extension)
+    if ($created) { $null = New-Item $extension -Value 'InstallerTest.Previous' }
+    try {
+        $previousHandler = (Get-Item $extension).GetValue('')
+        Run-Msi "/i `"$package`" ADDLOCAL=ShExt,Pdb REMOVE=PropSheet,ContextMenu,FileAssociations" "$scope-custom"
+        $null = Assert-Installed $scope $product -Minimal
+        if ((Get-Item $extension).GetValue('') -ne $previousHandler) { throw 'Custom installation changed the handler.' }
+        Run-Msi "/x $product" "$scope-custom-uninstall"
+        Assert-Uninstalled $product
+        if ((Get-Item $extension).GetValue('') -ne $previousHandler) { throw 'Uninstall changed the handler.' }
+    } finally {
+        if ($created) { Remove-Item -LiteralPath $extension }
+    }
 }
 if ($Stage -eq 'BeforeReboot') {
     $package = (Get-Item "$root\installers\OpenHashTab_Machine_${Architecture}.msi").FullName

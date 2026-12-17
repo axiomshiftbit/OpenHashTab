@@ -173,10 +173,10 @@ function Get-CmdEnvironment {
 $OriginalEnvironment = Get-Environment;
 try {
 
-$VSRoot = If ($Env:VSINSTALLDIR) {$Env:VSINSTALLDIR} Else { & vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath };
+$VSRoot = If ($Env:VSINSTALLDIR) {$Env:VSINSTALLDIR} Else { & vswhere -latest -version '[17.0,18.0)' -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath };
 
 If (-not $VSRoot) {
-    Throw "Visual Studio not found."
+    Throw "Visual Studio 2022 not found. Set VSINSTALLDIR to select another installation."
 }
 
 $WinSdkVer = If ($Env:WindowsTargetPlatformVersion) { $Env:WindowsTargetPlatformVersion } Else { $(Get-Item "hklm:\SOFTWARE\WOW6432Node\Microsoft\Microsoft SDKs\Windows").GetValue("CurrentVersion") };
@@ -196,8 +196,15 @@ $LlvmPath = (Get-Item (Get-Command "clang").Path).Directory.FullName;
 $CompilerRoot = "$PSScriptRoot/build/compilers"
 $CompilerBin = "$CompilerRoot/bin"
 New-Item -Path $CompilerBin -ItemType Directory -Force | Out-Null
-if (-not (Test-Path "$CompilerRoot/lib")) {
-    New-Item -Path "$CompilerRoot/lib" -ItemType Junction -Value "$LlvmPath/../lib" | Out-Null
+$ResourceDir = (Get-Item -LiteralPath "$LlvmPath/../lib").FullName
+$Junction = Get-Item -LiteralPath "$CompilerRoot/lib" -Force -ErrorAction SilentlyContinue
+if ($Junction -and $Junction.LinkType -ne 'Junction') {
+    throw "Expected a compiler resource junction at $CompilerRoot/lib."
+}
+if (-not $Junction -or $ResourceDir -notin $Junction.Target) {
+    # Delete only our junction. Never traverse or remove LLVM's library directory.
+    if ($Junction) { [IO.Directory]::Delete($Junction.FullName) }
+    New-Item -Path "$CompilerRoot/lib" -ItemType Junction -Value $ResourceDir | Out-Null
 }
 Get-ChildItem "$LlvmPath/*.dll" | Copy-Item -Destination $CompilerBin
 Copy-Item "$LlvmPath/lld-link.exe" -Destination $CompilerBin

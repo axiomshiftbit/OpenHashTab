@@ -63,6 +63,8 @@ class MainDialog {
   ColIndex _last_sort_col = ColIndex_Filename;
   bool _last_sort_asc = false;
 
+  HICON _icons[3]{};
+  bool _awaiting_algorithms{};
   bool _temporary_status{};
   bool _finished{};
   bool _cancelled{};
@@ -83,6 +85,10 @@ class MainDialog {
   void ListPopupMenu(POINT pt);
   void ListSort(ColIndex col, bool desc);
 
+  void Start(bool retry);
+  void CopyText(const std::wstring& text);
+  bool Confirm(int message) const;
+  INT_PTR OnRetryClicked(UINT, WPARAM, LPARAM);
   void FileFinished(FileHashTask* file);
 
 public:

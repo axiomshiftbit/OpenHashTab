@@ -10,10 +10,10 @@ target_precompile_headers(CoreTests PRIVATE ${APP}/stdafx.h)
 if(CMAKE_DISABLE_PRECOMPILE_HEADERS)
     target_compile_options(CoreTests PRIVATE "/FI${APP}/stdafx.h")
 endif()
-target_compile_definitions(CoreTests PRIVATE UNICODE _UNICODE "CI_VERSION=\"${CI_VERSION}\""
+target_compile_definitions(CoreTests PRIVATE OHT_IO_TESTS UNICODE _UNICODE "CI_VERSION=\"${CI_VERSION}\""
     CI_VERSION_MAJOR=${CI_VERSION_MAJOR} CI_VERSION_MINOR=${CI_VERSION_MINOR} CI_VERSION_PATCH=${CI_VERSION_PATCH})
 target_compile_options(CoreTests PRIVATE /EHsc)
-target_link_libraries(CoreTests PRIVATE LegacyAlgorithms AlgorithmsDlls ctre concurrentqueue tiny-json
+target_link_libraries(CoreTests PRIVATE LegacyAlgorithms AlgorithmsDlls ctre tiny-json
     ntdll winhttp comctl32 shlwapi comdlg32 shell32 ole32 uuid)
 add_executable(EncodingTests ../../tests/EncodingTests.cpp ${APP}/base64.cpp ../../Algorithms/crc64/crc64.cpp)
 target_include_directories(EncodingTests PRIVATE ${APP} ../../Algorithms/crc64)

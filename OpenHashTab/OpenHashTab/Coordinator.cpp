@@ -25,8 +25,12 @@ Coordinator::Coordinator(std::list<std::wstring> files)
 
 Coordinator::~Coordinator() {
   Cancel();
-  while (_references != 0)
-    Sleep(1);
+  std::unique_lock lock{_window_mutex};
+  _completion.wait(lock, [this] { return _references == 0; });
+  // FileHashTask destructors join any callback that has reported completion
+  // but not yet returned. Keep the coordinator alive through those joins.
+  lock.unlock();
+  _file_tasks.clear();
 }
 
 void Coordinator::RegisterWindow(HWND window) {
@@ -47,54 +51,101 @@ void Coordinator::UnregisterWindow() {
 }
 
 unsigned Coordinator::Reference() {
+  std::lock_guard guard{_window_mutex};
   const auto references = ++_references;
   DebugMsg("ref+ %d\n", references);
   return references;
 }
 
 unsigned Coordinator::Dereference() {
+  std::lock_guard guard{_window_mutex};
   const auto references = --_references;
+  if (!references)
+    _completion.notify_all();
   DebugMsg("ref- %d\n", references);
   return references;
 }
 
 void Coordinator::AddFile(const std::wstring& path, const ProcessedFileList::FileInfo& fi) {
-  const auto task = new FileHashTask(this, path, fi);
+  auto task = std::make_unique<FileHashTask>(this, path, fi);
   _size_total += task->GetSize();
-  _file_tasks.emplace_back(task);
+  _file_tasks.emplace_back(std::move(task));
 }
 
 void Coordinator::AddFiles() {
+  // The user can select algorithms and repeat preparation before starting.
+  _file_tasks.clear();
+  _size_total = 0;
+  _size_progressed = 0;
+  _completed_count = 0;
+  _cancelled = false;
+  _is_sumfile = false;
   _files = ProcessEverything(_files_raw, &settings);
   const auto type = _files.sumfile_type;
   if (type != -2) {
     _is_sumfile = true;
-    if (type != -1) {
-      if (settings.sumfile_algorithm_only)
-        for (auto& a : settings.algorithms)
-          a.SetNoSave(false);                    // disable all algorithms
-      settings.algorithms[type].SetNoSave(true); // enable algorithm the sumfile is made with
-    }
+    // A .hash file can name a different algorithm on each line. Preserve
+    // the user's active set for any rows without labels in a mixed list.
+    std::array<bool, LegacyHashAlgorithm::k_count> required{};
+    bool unlabeled = false;
+    for (const auto& file : _files.files)
+      for (const auto& expected : file.second.expected_hashes) {
+        if (expected.algorithm < 0) unlabeled = true;
+        else required[expected.algorithm] = true;
+      }
+    for (size_t i = 0; i < required.size(); ++i)
+      if (required[i] || (!unlabeled && settings.sumfile_algorithm_only))
+        settings.algorithms[i].SetNoSave(required[i]);
   }
   for (const auto& file : _files.files)
     AddFile(file.first, file.second);
 }
 
 void Coordinator::ProcessFiles() {
-  // We have 0 files, oops!
-  if (_file_tasks.empty() && _window) {
-    SendNotifyMessageW(_window, wnd::WM_USER_ALL_FILES_FINISHED, wnd::k_user_magic_wparam, 0);
-    return;
-  }
-  // Publish the total before starting tasks: an empty or unreadable file can
-  // finish before the next task has even been submitted.
-  _files_not_finished = static_cast<unsigned>(_file_tasks.size());
+  _active_algorithms.clear();
+  for (unsigned i = 0; i < LegacyHashAlgorithm::k_count; ++i)
+    if (settings.algorithms[i])
+      _active_algorithms.push_back(i);
+
+  std::vector<FileHashTask*> tasks;
+  tasks.reserve(_file_tasks.size());
+  for (const auto& task : _file_tasks)
+    tasks.push_back(task.get());
+  StartBatch(tasks);
+}
+
+void Coordinator::RetryErrors() {
+  WaitForCompletion();
+  _cancelled = false;
+  std::vector<FileHashTask*> tasks;
+  _size_total = 0;
   for (const auto& task : _file_tasks) {
-    task->StartProcessing();
+    if (task->GetError()) {
+      task->PrepareRetry();
+      _size_total += task->GetSize();
+      tasks.push_back(task.get());
+    }
   }
+  StartBatch(tasks);
+}
+
+void Coordinator::StartBatch(const std::vector<FileHashTask*>& tasks) {
+  // Publish the total before an empty or unreadable file can finish.
+  {
+    std::lock_guard guard{_window_mutex};
+    _size_progressed = 0;
+    _completed_count = static_cast<unsigned>(_file_tasks.size() - tasks.size());
+    _files_not_finished = static_cast<unsigned>(tasks.size());
+    if (tasks.empty() && _window)
+      PostMessageW(_window, wnd::WM_USER_ALL_FILES_FINISHED, wnd::k_user_magic_wparam, 0);
+  }
+  for (const auto task : tasks)
+    task->StartProcessing();
 }
 
 void Coordinator::Cancel(bool wait) {
+  // Stop every queued read before aborting the first in-flight operation.
+  _cancelled = true;
   for (const auto& file : _file_tasks)
     file->SetCancelled();
 
@@ -103,8 +154,8 @@ void Coordinator::Cancel(bool wait) {
 }
 
 void Coordinator::WaitForCompletion() const {
-  while (_files_not_finished > 0)
-    Sleep(1);
+  std::unique_lock lock{_window_mutex};
+  _completion.wait(lock, [this] { return _files_not_finished == 0; });
 }
 
 void Coordinator::FileCompletionCallback(FileHashTask* file) {
@@ -112,10 +163,12 @@ void Coordinator::FileCompletionCallback(FileHashTask* file) {
 
   std::lock_guard guard{_window_mutex};
 
-  const auto not_finished = --_files_not_finished;
-
-  if (_window && not_finished == 0)
-    SendNotifyMessageW(_window, wnd::WM_USER_ALL_FILES_FINISHED, wnd::k_user_magic_wparam, 0);
+  ++_completed_count;
+  if (--_files_not_finished == 0) {
+    _completion.notify_all();
+    if (_window)
+      PostMessageW(_window, wnd::WM_USER_ALL_FILES_FINISHED, wnd::k_user_magic_wparam, 0);
+  }
 }
 
 void Coordinator::FileProgressCallback(uint64_t size_progress) {
@@ -134,7 +187,7 @@ void Coordinator::FileProgressCallback(uint64_t size_progress) {
         _window,
         wnd::WM_USER_FILE_PROGRESS,
         wnd::k_user_magic_wparam,
-        (LPARAM)new_part
+        static_cast<LPARAM>(oht::ProgressFraction({_size_progressed.load(), _size_total}, k_progress_resolution))
       );
   }
 }

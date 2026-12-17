@@ -86,7 +86,7 @@ metadata = {
     "original_author": "namazso",
     "original_repository": "https://github.com/namazso/OpenHashTab",
     "status": "unsigned release candidate",
-    "installers": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in installers},
+    "installers": {},
 }
 if os.environ.get("BUILD_RUN"):
     metadata["build_run"] = int(os.environ["BUILD_RUN"])
@@ -101,8 +101,13 @@ with tempfile.TemporaryDirectory(dir=root) as temporary:
     output.mkdir()
     with zipfile.ZipFile(output / bundle_name, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in installers:
-            archive.write(path, path.name)
-        for name in ("COPYING", "README.md", "README.en.md", "docs/Usage.md"):
+            # Hash the same snapshot that goes into the archive.
+            payload = path.read_bytes()
+            metadata["installers"][path.name] = hashlib.sha256(payload).hexdigest()
+            archive.writestr(path.name, payload)
+        for name in ("COPYING", "README.md", "README.en.md", "docs/Usage.md",
+                     "Algorithms/extended/README.md", "tests/ExtendedHashVectors.md",
+                     "Setup/InstallerLicense.rtf", "Algorithms/bee2/bee2/LICENSE.txt"):
             archive.write(root / name, name)
         for path in sorted((root / "docs/screenshots").glob("*.png")):
             archive.write(path, path.relative_to(root).as_posix())

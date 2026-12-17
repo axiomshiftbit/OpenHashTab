@@ -17,6 +17,7 @@
 
 #include "FileHashTask.h"
 #include "Settings.h"
+#include "SumFileParser.h"
 #include "utl.h"
 
 static std::string TimeISO8601() {
@@ -43,8 +44,7 @@ public:
   [[nodiscard]] const char* GetName() const override { return LegacyHashAlgorithm::Algorithms()[idx].GetName(); }
 
   [[nodiscard]] const char* GetExtension() const override {
-    const auto v = LegacyHashAlgorithm::Algorithms()[idx].GetExtensions()[0];
-    return v ? v : "sums";
+    return LegacyHashAlgorithm::Algorithms()[idx].GetExtensions()[0];
   }
 };
 
@@ -102,9 +102,8 @@ std::string SFVExporter::GetExportString(
   for (const auto file : files_copy) {
     if (file->GetError() || file->GetHashResult()[crc32].empty())
       continue;
-    auto filename = utl::WideToUTF8(file->GetDisplayName().c_str());
-    if (settings->sumfile_forward_slashes)
-      std::replace(begin(filename), end(filename), '\\', '/');
+    const auto filename = EscapeSfvFilename(utl::WideToUTF8(file->GetDisplayName().c_str()), settings->sumfile_forward_slashes);
+    if (filename.empty()) return {};
     char hash[LegacyHashAlgorithm::k_max_size * 2 + 1];
     utl::HashBytesToString(hash, file->GetHashResult()[crc32], settings->sumfile_uppercase);
     ss << filename << " " << hash << line_end;
@@ -138,12 +137,9 @@ static std::string GetExportStringSumfile(
   }
 
   std::string hash_name_dothash[LegacyHashAlgorithm::k_count];
-  for (auto i = 0u; i < LegacyHashAlgorithm::k_count; ++i) {
-    std::string name = LegacyHashAlgorithm::Algorithms()[i].GetName();
-    std::transform(begin(name), end(name), begin(name), tolower);
-    name.erase(std::remove(begin(name), end(name), '-'), end(name));
-    hash_name_dothash[i] = std::move(name);
-  }
+  if (dot_hash_compatible)
+    for (const auto& algo : LegacyHashAlgorithm::Algorithms())
+      hash_name_dothash[algo.Idx()] = DotHashAlgorithmName(algo);
 
   std::vector<FileHashTask*> files_copy{files.cbegin(), files.cend()};
   std::sort(files_copy.begin(), files_copy.end(), SortByName);

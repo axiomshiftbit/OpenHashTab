@@ -30,8 +30,10 @@ class RegistrySetting {
 
   const char* _key{};
   T _value{};
+  T _default{};
 
   void Load(T default_value) {
+    _default = default_value;
     DWORD dw{};
     memcpy(&dw, &default_value, sizeof(T));
     dw = detail::GetSettingDWORD(_key, dw);
@@ -66,11 +68,19 @@ public:
     Store();
   }
 
+  void Reset() { Set(_default); }
+
   void SetNoSave(T v) { _value = v; }
 };
 
 struct Settings {
   Settings();
+
+  bool HasAlgorithms() const {
+    for (const auto& algorithm : algorithms)
+      if (algorithm.Get()) return true;
+    return false;
+  }
 
   RegistrySetting<bool> algorithms[LegacyHashAlgorithm::k_count]{};
 

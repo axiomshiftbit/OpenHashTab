@@ -223,6 +223,7 @@ INT_PTR SettingsDialog::DlgProc(UINT uMsg, WPARAM wParam, LPARAM lParam) {
       SetWindowTextW(ctl_hwnd, utl::GetString((UINT)ctl.string_id).c_str());
     }
 
+    utl::SetWindowTextStringFromTable(GetDlgItem(_hwnd, IDC_BUTTON_RESET), IDS_RESET_SETTINGS);
     UpdateCheckboxAvailability();
 
     _done_setup = true;
@@ -241,7 +242,32 @@ INT_PTR SettingsDialog::DlgProc(UINT uMsg, WPARAM wParam, LPARAM lParam) {
       return TRUE;
     }
     if (code == BN_CLICKED && (id == IDOK || id == IDCANCEL)) {
+      if (!_settings->HasAlgorithms() &&
+          MessageBoxW(_hwnd, utl::GetString(IDS_EMPTY_SELECTION).c_str(), utl::GetString(IDS_SETTINGS_TITLE).c_str(),
+              MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return TRUE;
       EndDialog(_hwnd, LOWORD(wParam));
+      return TRUE;
+    }
+    if (code == BN_CLICKED && id == IDC_BUTTON_RESET) {
+      if (MessageBoxW(_hwnd, utl::GetString(IDS_RESET_CONFIRM).c_str(), utl::GetString(IDS_SETTINGS_TITLE).c_str(),
+          MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return TRUE;
+      for (auto& algorithm : _settings->algorithms) algorithm.Reset();
+      for (const auto& ctl : s_boxes) {
+        auto& setting = _settings->*ctl.setting;
+        setting.Reset();
+        Button_SetCheck(GetDlgItem(_hwnd, ctl.control_id), setting.Get());
+      }
+      for (const auto& e : HASH_COLOR_SETTING_MAP) {
+        (_settings->*e.fg_enabled).Reset();
+        (_settings->*e.bg_enabled).Reset();
+        (_settings->*e.fg_color).Reset();
+        (_settings->*e.bg_color).Reset();
+      }
+      SetDlgItemTextW(_hwnd, IDC_ALGORITHM_SEARCH, L"");
+      ComboBox_SetCurSel(GetDlgItem(_hwnd, IDC_ALGORITHM_PRESET), 0);
+      UpdateAlgorithmList();
+      UpdateColorItems();
+      UpdateCheckboxAvailability();
       return TRUE;
     }
     if (code == BN_CLICKED && id == IDC_BUTTON_CHECK_FOR_UPDATES) {

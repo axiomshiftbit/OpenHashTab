@@ -32,6 +32,7 @@ struct ProcessedFileList {
   struct ExpectedHash {
     int algorithm; // -1 if the manifest did not identify the algorithm
     std::vector<uint8_t> value;
+    bool conflicting_label{};
 
     bool AppliesTo(const LegacyHashAlgorithm& candidate) const {
       return algorithm >= 0 ? algorithm == candidate.Idx() : value.size() == candidate.GetSize();

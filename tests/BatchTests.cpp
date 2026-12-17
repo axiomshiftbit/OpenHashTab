@@ -48,6 +48,11 @@ int wmain() {
     Check(Find(rows, "different.bin").status == oht::ResultStatus::Mismatch, "different bytes");
     Check(Find(rows, "only-left.bin").status == oht::ResultStatus::MissingRight, "missing right file");
     Check(Find(rows, "only-right.bin").status == oht::ResultStatus::MissingLeft, "missing left file");
+    Check(Find(rows, "only-left.bin").rename_group != 0 &&
+        Find(rows, "only-left.bin").rename_group == Find(rows, "only-right.bin").rename_group,
+        "a possible rename links the two original rows");
+    Check(Find(rows, "empty-left/").rename_group == 0 && Find(rows, "same.bin").rename_group == 0,
+        "no rename hints for directories or matched rows");
     Check(Find(rows, "empty/").status == oht::ResultStatus::Match, "empty directories compared");
     Check(Find(rows, "empty-left/").status == oht::ResultStatus::MissingRight, "missing empty directory");
     Check(Find(rows, "Case.bin").status == oht::ResultStatus::Match, "Windows case-insensitive path pairing");
@@ -55,7 +60,13 @@ int wmain() {
     Check(oht::ResultExitCode(oht::ComparePaths(left.wstring(), left.wstring(), *algorithm, cancelled)) == 0, "self comparison");
     rows = oht::ComparePaths((left / L"same.bin").wstring(), (right / L"same.bin").wstring(), *algorithm, cancelled);
     Check(rows.size() == 1 && rows[0].status == oht::ResultStatus::Match, "compare two files");
-    rows = oht::ComparePaths((left / L"same.bin").wstring(), (right / L"empty").wstring(), *algorithm, cancelled);
+    Write(left / L"another.bin", "abc");
+    rows = oht::ComparePaths(left.wstring(), right.wstring(), *algorithm, cancelled);
+    Check(Find(rows, "another.bin").rename_group != 0 &&
+        Find(rows, "another.bin").rename_group == Find(rows, "only-left.bin").rename_group &&
+        Find(rows, "another.bin").rename_group == Find(rows, "only-right.bin").rename_group, "ambiguous renames form one group");
+    rows = oht::ComparePaths((left / L"same.bin").wstring(), (right / L"empty").wstring(), *algorithm, cancelled,
+        [](oht::ProgressSnapshot progress) { Check(progress.total == 0, "no reads planned for type mismatch"); });
     Check(rows.size() == 1 && rows[0].status == oht::ResultStatus::Mismatch && rows[0].actual.empty(), "file-directory type mismatch is not a hash");
 
     const auto checksum = left / L"checks.sha256";
@@ -87,8 +98,14 @@ int wmain() {
     const auto locked = CreateFileW((left / L"same.bin").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     Check(locked != INVALID_HANDLE_VALUE, "lock fixture");
     rows = oht::HashPaths({(left / L"same.bin").wstring()}, *algorithm, cancelled);
+    const auto manifest = root / L"generated.sha256";
+    Write(manifest, "old");
+    const auto incomplete = oht::CreateManifest(left.wstring(), manifest.wstring(), *algorithm, cancelled);
     CloseHandle(locked);
     Check(oht::ResultExitCode(rows) == 3 && rows[0].actual.empty() && !rows[0].error.empty(), "sharing errors are not empty-file digests");
+    Check(oht::ResultExitCode(incomplete) == 3 && fs::file_size(manifest) == 3, "incomplete manifest cannot replace an existing one");
+    Check(utl::SaveMemoryAsFile(manifest.c_str(), "other", 5, nullptr, false) == ERROR_FILE_EXISTS &&
+        fs::file_size(manifest) == 3, "exclusive save cannot replace an existing file");
 
     const auto large = root / L"large.bin";
     Write(large, std::string(3 * 1024 * 1024 + 17, 'x'));
@@ -115,12 +132,25 @@ int wmain() {
       if (progress.processed) cancelled = true;
     });
     Check(oht::ResultExitCode(rows) == 4 && rows[0].actual.empty(), "cancellation cannot publish a partial digest");
+    cancelled = false;
+    rows = oht::CreateManifest(large.wstring(), manifest.wstring(), *algorithm, cancelled, [&](oht::ProgressSnapshot progress) {
+      if (progress.processed) cancelled = true;
+    });
+    Check(oht::ResultExitCode(rows) == 4 && fs::file_size(manifest) == 3, "cancelled manifest cannot replace an existing one");
     Check(oht::ResultExitCode(oht::ComparePaths(left.wstring(), right.wstring(), *algorithm, cancelled)) == 4, "cancel before folder enumeration");
     cancelled = false;
 
     Check(CreateSymbolicLinkW((left / L"cycle").c_str(), left.c_str(), SYMBOLIC_LINK_FLAG_DIRECTORY) != FALSE, "create cycle fixture");
+    Write(right / L"cycle" / L"nested" / L"child", "abc");
     rows = oht::ComparePaths(left.wstring(), right.wstring(), *algorithm, cancelled);
     Check(Find(rows, "cycle/").status == oht::ResultStatus::Error, "directory link not traversed or silently ignored");
+    Check(Find(rows, "cycle/nested/child").status == oht::ResultStatus::Unverified &&
+        Find(rows, "same.bin").status == oht::ResultStatus::Match, "unreadable branch does not imply missing files");
+    rows = oht::ComparePaths(right.wstring(), left.wstring(), *algorithm, cancelled);
+    Check(Find(rows, "cycle/nested/").status == oht::ResultStatus::Unverified &&
+        Find(rows, "cycle/nested/child").status == oht::ResultStatus::Unverified, "unreadable right branch");
+    rows = oht::ComparePaths((left / L"cycle").wstring(), right.wstring(), *algorithm, cancelled);
+    Check(Find(rows, "same.bin").status == oht::ResultStatus::Unverified && oht::ResultExitCode(rows) == 3, "unreadable root");
     Check(CreateSymbolicLinkW((left / L"file-link.bin").c_str(), (left / L"same.bin").c_str(), 0) != FALSE, "create file link fixture");
     rows = oht::HashPaths({(left / L"file-link.bin").wstring()}, *algorithm, cancelled);
     Check(oht::ResultExitCode(rows) == 0 && rows[0].actual == abc, "file link read normally");

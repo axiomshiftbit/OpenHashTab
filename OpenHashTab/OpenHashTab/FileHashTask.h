@@ -24,15 +24,9 @@ class FileHashTask {
   // but also increase memory usage
   static constexpr size_t k_block_size = 2 << 20; // 2 MB
 
-  // Increasing this will increase memory use and reduce
-  // possibility of a slower disk clogging up the queue
-  static constexpr intptr_t k_max_allocations = 512; // 1 GB
-
-  static std::atomic<intptr_t> s_allocations_remaining;
-
-  static uint8_t* BlockTryAllocate();
-  static void BlockReset(uint8_t* p);
-  static void BlockFree(uint8_t* p);
+  friend class ReadQueue;
+  FileHashTask* _previous_waiter{};
+  FileHashTask* _next_waiter{};
 
   static VOID NTAPI HashWorkCallback(
     _Inout_ PTP_CALLBACK_INSTANCE instance,
@@ -49,7 +43,7 @@ class FileHashTask {
     _Inout_ PTP_IO io
   );
 
-  static void ProcessReadQueue(uint8_t* reuse_block = nullptr);
+  static void ProcessReadQueue(FileHashTask* task, uint8_t* block);
 
   uint8_t* _block{nullptr};
 
@@ -57,7 +51,7 @@ class FileHashTask {
 
   PTP_IO _threadpool_io = nullptr;
 
-  HashBox _hash_contexts[LegacyHashAlgorithm::k_count];
+  std::unique_ptr<HashBox[]> _hash_contexts;
 
   OVERLAPPED _overlapped{};
 
@@ -65,7 +59,12 @@ class FileHashTask {
 
   hash_results_t _hash_results;
 
-  HANDLE _handle;
+  std::mutex _io_mutex;
+  HANDLE _handle{INVALID_HANDLE_VALUE};
+  std::wstring _path;
+  FILETIME _creation{};
+  FILETIME _attempt{};
+  std::string _prior_attempts;
 
   Coordinator* _prop_page;
 
@@ -75,20 +74,25 @@ class FileHashTask {
   FILETIME _last_write{};
   uint64_t _current_offset{};
 
-  uint64_t _file_index;
-  uint32_t _volume_serial;
+  uint64_t _file_index{};
+  uint32_t _volume_serial{};
 
   DWORD _error{ERROR_SUCCESS};
 
   std::atomic<unsigned> _hash_start_counter{0};
   std::atomic<unsigned> _hash_finish_counter{0};
 
-  int _match_state{};
-  std::atomic<bool> _cancelled{};
+  int _match_state{MatchState_None};
+  bool _ambiguous{};
+  bool IsCancelled() const;
 
   uint8_t _lparam_idx[LegacyHashAlgorithm::k_count]{};
 
 public:
+#ifdef OHT_IO_TESTS
+  inline static std::atomic<DWORD> test_read_error{};
+  inline static std::atomic<void(*)()> test_after_finish{};
+#endif
   FileHashTask(const FileHashTask&) = delete;
   FileHashTask(FileHashTask&&) = delete;
   FileHashTask& operator=(const FileHashTask&) = delete;
@@ -96,16 +100,18 @@ public:
 
   FileHashTask(Coordinator* prop_page, const std::wstring& path, ProcessedFileList::FileInfo file_info);
 
-  // You should only ever delete this object after Finish() was called or StartProcessing() was never called.
-  // TODO: check this somehow
   ~FileHashTask();
 
   void StartProcessing();
+  void PrepareRetry();
 
 private:
-  // Enqueue the next block for reading
-  // Returns true if an async io was started, false if the file was enqueued
-  bool ReadBlockAsync(uint8_t* reuse_block = nullptr);
+  void CaptureMetadata();
+  DWORD CheckMetadata(HANDLE file) const;
+  void CloseCallbacks();
+  DWORD PrepareRead(uint8_t*& block);
+  DWORD ReadBlockAsync();
+  void ReleaseSlot();
 
   void OverlappedCompletionRoutine(ULONG error_code, ULONG_PTR bytes_transferred);
 
@@ -138,7 +144,9 @@ public:
 
   uint64_t GetSize() const { return _file_size; }
 
-  HANDLE GetHandle() const { return _handle; }
+  FILETIME GetCreationTime() const { return _creation; }
+  std::wstring GetPath() const;
+  std::string GetAttempts() const;
 
   const hash_results_t& GetHashResult() const { return _hash_results; }
 
@@ -151,6 +159,8 @@ public:
   };
 
   int GetMatchState() const { return _match_state; }
+  bool IsAmbiguous() const { return _ambiguous; }
+  bool MatchesAlgorithm(size_t index) const;
 
-  void SetCancelled() { _cancelled = true; }
+  void SetCancelled();
 };

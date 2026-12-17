@@ -3,6 +3,7 @@ import hashlib
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 spec = importlib.util.spec_from_file_location("reuse", pathlib.Path(__file__).parents[1] / "automation/Check-ReusedBuild.py")
@@ -53,6 +54,37 @@ class ReusedBuildTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reuse.verified_original_commit(changed, "10")
 
+    def test_prior_vm_uses_actual_download_source_and_same_build(self):
+        commit = "a" * 40
+        def verification(source):
+            return (f"T   BUILD_RUN: {source}\n"
+                    f"T PASS: 6 successful prerequisite jobs; product/build inputs unchanged from {commit}.\n")
+        # 101 was the original CI run. 202 restored artifacts from 101.
+        for current, prior in (("101", "101"), ("202", "202"), ("202", "101")):
+            with self.subTest(current=current, prior=prior):
+                self.assertEqual(reuse.verified_vm_source(verification(prior), "101", current, commit), prior)
+        for log in (verification("999"), verification("101") * 2, verification("202").replace(commit, "b" * 40)):
+            with self.assertRaises(ValueError):
+                reuse.verified_vm_source(log, "101", "202", commit)
+        with self.assertRaises(ValueError):
+            reuse.verified_vm_source(verification("202"), "101", "101", commit)
+
+    def test_required_artifacts_available_before_retest(self):
+        names = ["binaries-and-tests", "installers-candidate", "previous-installers-test-only"]
+        artifacts = [{"name": name, "expired": False} for name in names]
+        with patch.object(reuse, "api") as api:
+            def check(items):
+                api.return_value = {"artifacts": items}
+                reuse.require_artifacts("owner/repo", "202")
+            check(artifacts)
+            for i, name in enumerate(names):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                    check(artifacts[:i] + artifacts[i+1:])
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                    check([dict(item, expired=item["name"] == name) for item in artifacts])
+            with self.assertRaisesRegex(ValueError, "windows-shell-control"):
+                reuse.require_artifacts("owner/repo", "303", {"windows-shell-control"})
+
     def test_reused_vm_allows_only_replayed_classifier(self):
         before = "prefix\nfunction Get-WindowsRegistrySignature() { old }\nfunction Get-WindowsControlSignatures() {}"
         reuse.check_vm_paths(["automation/BehaviorEvents.ps1"], before, before.replace("old", "new"))
@@ -89,16 +121,23 @@ class ReusedBuildTests(unittest.TestCase):
             reuse.vm_evidence(log + "\nUnexpected application behavior detected.", "10", "20", "owner/repo")
 
     def test_product_or_build_changes_reject(self):
-        shell = "prefix\nstatic int windows_control() { return 0; }\nint wmain() {}"
+        shell = (reuse.ROOT / "tests/ShellTests.cpp").read_text()
         for path in ("Algorithms/Hasher2.cpp", "VERSION", "build_all.ps1", "Setup/Package.wxs", ".gitmodules", "Algorithms/bee2/bee2"):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 reuse.check_paths([path], shell, shell)
 
     def test_only_control_can_change_in_shell_test(self):
-        before = "prefix\nstatic int windows_control() { return 0; }\nint wmain() { test(); }"
-        reuse.check_paths(["tests/ShellTests.cpp"], before, before.replace("return 0", "return control()"))
-        with self.assertRaises(ValueError):
-            reuse.check_paths(["tests/ShellTests.cpp"], before, before.replace("test();", ""))
+        path = "tests/ShellTests.cpp"
+        before = (reuse.ROOT / path).read_text()
+        for function in ("windows_control", "module_lock", "wmain"):
+            with self.subTest(function=function):
+                body = before.index("{", before.index(f"int {function}(")) + 1
+                changed = before[:body] + "\n  return 1;" + before[body:]
+                if function == "windows_control":
+                    reuse.check_paths([path], before, changed)
+                else:
+                    with self.assertRaisesRegex(ValueError, "outside the independent control"):
+                        reuse.check_paths([path], before, changed)
 
     def test_required_jobs_and_run_origin(self):
         run = {"repository": {"full_name": "owner/repo"}, "status": "completed", "path": ".github/workflows/ci.yml", "event": "push", "head_branch": "master"}

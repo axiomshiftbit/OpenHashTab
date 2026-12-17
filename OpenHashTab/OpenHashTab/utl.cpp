@@ -109,6 +109,8 @@ std::wstring utl::GetString(UINT id) {
   PCWCH v{};
   USHORT len{};
   load_string(GetInstance(), (USHORT)id, langid_override, &v, &len);
+  if (!len && langid_override) load_string(GetInstance(), static_cast<USHORT>(id), 0, &v, &len);
+  if (!len) return {};
   return {v, v + len};
 }
 
@@ -260,7 +262,7 @@ std::wstring utl::GetClipboardText(HWND hwnd) {
   return wstr;
 }
 
-std::wstring utl::SaveDialog(HWND hwnd, const wchar_t* defpath, const wchar_t* defname) {
+std::wstring utl::SaveDialog(HWND hwnd, const wchar_t* defpath, const wchar_t* defname, bool overwrite) {
   const auto name = std::make_unique<wchar_t[]>(PATHCCH_MAX_CCH);
   wcscpy_s(name.get(), PATHCCH_MAX_CCH, defname);
 
@@ -270,7 +272,8 @@ std::wstring utl::SaveDialog(HWND hwnd, const wchar_t* defpath, const wchar_t* d
   of.lpstrFile = name.get();
   of.nMaxFile = PATHCCH_MAX_CCH;
   of.lpstrInitialDir = defpath;
-  of.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+  of.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+  if (overwrite) of.Flags |= OFN_OVERWRITEPROMPT;
   if (!GetSaveFileNameW(&of)) {
     const auto error = CommDlgExtendedError();
     // if error is 0 the user just cancelled the action
@@ -290,13 +293,16 @@ std::wstring utl::SaveDialog(HWND hwnd, const wchar_t* defpath, const wchar_t* d
   return {name.get()};
 }
 
-DWORD utl::SaveMemoryAsFile(const wchar_t* path, const void* p, size_t size) {
+DWORD utl::SaveMemoryAsFile(const wchar_t* path, const void* p, size_t size,
+    const std::atomic<bool>* cancelled, bool overwrite) {
+  if (cancelled && cancelled->load()) return ERROR_CANCELLED;
   auto target = MakePathLongCompatible(path);
   auto slash = target.find_last_of(L'\\');
   if (slash == target.npos || slash + 1 == target.size() || target.find(L':', slash + 1) != target.npos)
     return ERROR_INVALID_NAME;
   auto attributes = GetFileAttributesW(target.c_str());
   const bool replacing = attributes != INVALID_FILE_ATTRIBUTES;
+  if (replacing && !overwrite) return ERROR_FILE_EXISTS;
   if (!replacing) {
     const auto error = GetLastError();
     if (error != ERROR_FILE_NOT_FOUND) return error;
@@ -377,6 +383,7 @@ DWORD utl::SaveMemoryAsFile(const wchar_t* path, const void* p, size_t size) {
   }
   const auto data = static_cast<const uint8_t*>(p);
   for (size_t offset = 0; !error && offset < size;) {
+    if (cancelled && cancelled->load()) { error = ERROR_CANCELLED; break; }
     const auto count = static_cast<DWORD>(std::min<size_t>(size - offset, 1024 * 1024));
     DWORD written{};
     if (!WriteFile(h, data + offset, count, &written, nullptr)) { error = GetLastError(); break; }
@@ -387,6 +394,7 @@ DWORD utl::SaveMemoryAsFile(const wchar_t* path, const void* p, size_t size) {
   if (!error && !FlushFileBuffers(h)) error = GetLastError();
   if (h != INVALID_HANDLE_VALUE && !CloseHandle(h) && !error) error = GetLastError();
   const DWORD move_flags = MOVEFILE_WRITE_THROUGH | (replacing ? MOVEFILE_REPLACE_EXISTING : 0);
+  if (!error && cancelled && cancelled->load()) error = ERROR_CANCELLED;
   if (!error && !MoveFileExW(temporary.c_str(), target.c_str(), move_flags)) error = GetLastError();
   if (error) DeleteFileW(temporary.c_str());
   return error;

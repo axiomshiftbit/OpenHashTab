@@ -67,6 +67,7 @@ endfunction()
 # VerifyGlobs.cmake must contain CMake paths, without escape sequences like \U.
 file(TO_CMAKE_PATH "${OHT_LOCALES_DIR}" OHT_LOCALES_DIR)
 file(GLOB LOCALES CONFIGURE_DEPENDS "${OHT_LOCALES_DIR}/*.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${LOCALES})
 if(NOT LOCALES)
     message(FATAL_ERROR "No GUI translations found in OHT_LOCALES_DIR")
 endif()

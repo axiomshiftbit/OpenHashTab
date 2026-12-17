@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace oht {
-enum class ResultStatus { Computed, Match, Mismatch, MissingLeft, MissingRight, Error, Cancelled };
+enum class ResultStatus { Computed, Match, Mismatch, MissingLeft, MissingRight, Error, Cancelled, Unverified };
 struct ResultRow {
   std::string path;
   std::string algorithm;
@@ -13,7 +14,15 @@ struct ResultRow {
   std::string actual;
   ResultStatus status{ResultStatus::Computed};
   std::string error;
+  std::string source;
+  std::string attempts;
+  std::string path_exact;
+  unsigned rename_group{};
+  uint64_t size{};
 };
+#ifdef _WIN32
+void SetResultPath(ResultRow& row, std::wstring_view path);
+#endif
 enum class ReportFormat { Json, Csv };
 const char* StatusName(ResultStatus status);
 std::string WriteReport(const std::vector<ResultRow>& rows, ReportFormat format);

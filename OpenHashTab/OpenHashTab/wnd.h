@@ -55,14 +55,14 @@ namespace wnd {
         scale_h = *ps++;
       }
 
-      void Adjust(HDWP hdwp, LONG delta_x, LONG delta_y) const {
+      HDWP Adjust(HDWP hdwp, LONG delta_x, LONG delta_y) const {
         // some elements get angry at negative values
         const auto x = std::max(0l, original_x + delta_x * scale_x / 100);
         const auto y = std::max(0l, original_y + delta_y * scale_y / 100);
         const auto w = std::max(0l, original_w + delta_x * scale_w / 100);
         const auto h = std::max(0l, original_h + delta_y * scale_h / 100);
         const auto flags = SWP_NOZORDER | SWP_NOREPOSITION | SWP_NOACTIVATE | SWP_NOCOPYBITS;
-        DeferWindowPos(hdwp, hwnd, HWND_TOP, x, y, w, h, flags);
+        return DeferWindowPos(hdwp, hwnd, HWND_TOP, x, y, w, h, flags);
       }
     };
 
@@ -94,10 +94,12 @@ namespace wnd {
       const auto new_h = rect.bottom - rect.top;
       const auto delta_x = new_w - original_w;
       const auto delta_y = new_h - original_h;
-      const auto hdwp = BeginDeferWindowPos(_info.size());
-      for (const auto& it : _info)
-        it.Adjust(hdwp, delta_x, delta_y);
-      EndDeferWindowPos(hdwp);
+      auto hdwp = BeginDeferWindowPos(static_cast<int>(_info.size()));
+      for (const auto& it : _info) {
+        if (!hdwp) return;
+        hdwp = it.Adjust(hdwp, delta_x, delta_y);
+      }
+      if (hdwp) EndDeferWindowPos(hdwp);
     }
   };
 

@@ -51,6 +51,11 @@ int main() {
     for (auto j = 0u; j < LegacyHashAlgorithm::k_count; ++j) {
       auto& h = LegacyHashAlgorithm::Algorithms()[j];
       auto ctx = h.MakeContext();
+      if (!ctx.IsInitialized()) {
+        printf("Hash context allocation failed.\n");
+        VirtualFree(p, 0, MEM_RELEASE);
+        return 1;
+      }
 
       LARGE_INTEGER begin{}, end{};
 
@@ -116,9 +121,9 @@ int main() {
 
     const auto avg = (double(sum) / (k_passes - 2 * skip));
 
-    const auto mbps = (double)(k_size * frequency.QuadPart) / avg / (1ll << 20); // MB/s
+    const auto mbps = (double)(k_size * frequency.QuadPart) / avg / (1ll << 20); // MiB/s
 
-    printf("%.7lf MB/s\n", mbps);
+    printf("%.7lf MiB/s\n", mbps);
   }
 
   return 0;

@@ -107,6 +107,16 @@
 #define IDC_COMPARE_JSON                         290
 #define IDC_COMPARE_CSV                          291
 
+#define IDC_BUTTON_RETRY 292
+#define IDC_BUTTON_RESET 293
+#define IDC_COMPARE_FILTER 294
+#define IDC_COMPARE_SEARCH 295
+#define IDC_COMPARE_VISIBLE 296
+#define IDC_COMPARE_COUNT 297
+#define IDM_COPY_PATH 324
+#define IDM_COPY_SELECTION 325
+#define IDM_OPEN_FOLDER 326
+
 #define IDD_OPENHASHTAB_PROPPAGE 300
 #define IDD_SETTINGS             301
 #define IDD_COMPARE              302
@@ -217,4 +227,27 @@
 #define IDS_COMPARE_EMPTY_PATH              493
 #define IDS_REPORT_JSON                     494
 #define IDS_REPORT_CSV                      495
-#define IDS_LAST IDS_REPORT_CSV
+#define IDS_RETRY                           496
+#define IDS_NO_ALGORITHMS                   497
+#define IDS_EMPTY_SELECTION                 498
+#define IDS_PARTIAL                         499
+#define IDS_OTHER_FOLDER                    500
+#define IDS_AMBIGUOUS                       501
+#define IDS_FILE_CHANGED                    502
+#define IDS_COPY_PATH                       503
+#define IDS_COPY_SELECTION                  504
+#define IDS_OPEN_FOLDER                     505
+#define IDS_RESET_SETTINGS                  506
+#define IDS_RESET_CONFIRM                   507
+#define IDS_FILTER_DIFF                     508
+#define IDS_FILTER_MISSING                  509
+#define IDS_UNVERIFIED                      510
+#define IDS_SAVE_VISIBLE                    511
+#define IDS_RENAME_GROUP                    512
+#define IDS_SIZE_BYTES                      513
+#define IDS_SEARCH_RESULTS                  514
+#define IDS_REPORT_SOURCE                   515
+#define IDS_MANIFEST_SOURCE                 516
+#define IDS_INPUT_SOURCE                    517
+#define IDS_FILTER_ALL                     518
+#define IDS_LAST IDS_FILTER_ALL

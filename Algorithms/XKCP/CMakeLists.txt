@@ -4,10 +4,11 @@ project(XKCP)
 
 set(CMAKE_C_STANDARD 11)
 include(PatchSP800185.cmake)
+include(PatchKangarooTwelve.cmake)
 include(PatchAlignment.cmake)
 
 set(COMMON_FILES
-        XKCP/lib/high/KangarooTwelve/KangarooTwelve.c
+        ${K12_OUTPUT_DIR}/KangarooTwelve.c
         XKCP/lib/high/Keccak/FIPS202/KeccakHash.c
         XKCP/lib/high/Keccak/FIPS202/SimpleFIPS202.c
         XKCP/lib/high/Keccak/KeccakDuplex.c
@@ -91,7 +92,7 @@ set(GENERIC_FILES
 set(COMMON_INCLUDES
         XKCP/lib/common
         XKCP/lib/high/common
-        XKCP/lib/high/KangarooTwelve
+        ${K12_OUTPUT_DIR}
         XKCP/lib/high/Keccak
         XKCP/lib/high/Keccak/FIPS202
         XKCP/lib/high/Keccak/PRG

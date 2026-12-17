@@ -15,6 +15,19 @@
 //    along with OpenHashTab.  If not, see <https://www.gnu.org/licenses/>.
 #pragma once
 
-using FileSum = std::pair<std::string, std::vector<uint8_t>>;
+class LegacyHashAlgorithm;
+
+struct FileSum {
+  std::string first;
+  std::vector<uint8_t> second;
+  int algorithm; // -1 for an unlabeled entry
+
+  FileSum(std::string name, std::vector<uint8_t> digest, int index = -1)
+      : first(std::move(name)), second(std::move(digest)), algorithm(index) {}
+};
 using FileSumList = std::list<FileSum>;
-DWORD TryParseSumFile(HANDLE h, FileSumList& output);
+int SumFileAlgorithm(std::wstring_view path);
+std::string DotHashAlgorithmName(const LegacyHashAlgorithm& algorithm);
+std::string EscapeSfvFilename(std::string filename, bool forward_slashes);
+DWORD TryParseSumFile(HANDLE h, FileSumList& output, std::wstring_view path = {},
+                      const std::atomic<bool>* cancelled = nullptr, bool sidecar = false);

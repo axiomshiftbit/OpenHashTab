@@ -51,6 +51,32 @@ class CheckedSourceCopy(unittest.TestCase):
                 self.assertIn(f"SP800-185.{extension} changed", result.stderr)
 
 
+class CheckedKangarooCopy(unittest.TestCase):
+    def test_counter_and_encoding_width(self):
+        source = pathlib.Path("XKCP/lib/high/KangarooTwelve")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            shutil.copyfile(ROOT / "PatchKangarooTwelve.cmake", root / "patch.cmake")
+            (root / source).mkdir(parents=True)
+            command = ["cmake", f"-DK12_OUTPUT_DIR={root / 'output'}", "-P", str(root / "patch.cmake")]
+            for newline in (b"\n", b"\r\n"):
+                for ext in ("c", "h"):
+                    file = source / f"KangarooTwelve.{ext}"
+                    data = (ROOT / file).read_bytes().replace(b"\r\n", b"\n")
+                    (root / file).write_bytes(data.replace(b"\n", newline))
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                body = (root / "output/KangarooTwelve.c").read_text()
+                self.assertIn("uint64_t blockNumber;", (root / "output/KangarooTwelve.h").read_text())
+                self.assertIn("right_encode(unsigned char * encbuf, uint64_t value)", body)
+                self.assertIn("unsigned char encbuf[sizeof(uint64_t)+1+2];", body)
+                self.assertIn("size_t inLen", body)
+                (root / source / "KangarooTwelve.h").write_bytes(b"/* changed */")
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("KangarooTwelve.h changed", result.stderr)
+
+
 class CheckedAlignmentCopy(unittest.TestCase):
     def test_alignment_copy_is_line_ending_stable_and_rejects_source_changes(self):
         source = pathlib.Path("XKCP/lib/low/KeccakP-1600/plain-64bits/KeccakP-1600-opt64.c")

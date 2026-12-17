@@ -14,6 +14,8 @@
 //    You should have received a copy of the GNU General Public License
 //    along with OpenHashTab.  If not, see <https://www.gnu.org/licenses/>.
 #include "MainDialog.h"
+#include <ShlObj.h>
+#include <filesystem>
 
 #include "Coordinator.h"
 #include "Exporter.h"
@@ -50,7 +52,7 @@ static HashColorType HashColorTypeForFile(FileHashTask* file, size_t hasher) {
   if (match == FileHashTask::MatchState_Mismatch)
     return HashColorType::Mismatch;
 
-  if (match != FileHashTask::MatchState_None && static_cast<size_t>(match) == hasher) {
+  if (!file->IsAmbiguous() && file->MatchesAlgorithm(hasher)) {
     if (LegacyHashAlgorithm::Algorithms()[hasher].IsSecure())
       return HashColorType::Match;
 
@@ -61,19 +63,14 @@ static HashColorType HashColorTypeForFile(FileHashTask* file, size_t hasher) {
 
 static const Exporter* GetSelectedExporter(HWND combo) {
   const auto sel = ComboBox_GetCurSel(combo);
-  const auto len = ComboBox_GetLBTextLen(combo, sel);
-  std::wstring wname;
-  wname.resize(len);
-  ComboBox_GetLBText(combo, sel, wname.data());
-  const auto name = utl::WideToUTF8(wname.c_str());
-  for (const auto exporter : Exporter::k_exporters)
-    if (name == exporter->GetName())
-      return exporter;
+  if (sel == CB_ERR) return nullptr;
+  const auto data = ComboBox_GetItemData(combo, sel);
+  if (data != CB_ERR) return reinterpret_cast<const Exporter*>(data);
   return nullptr;
 }
 
 static std::wstring ListView_GetItemTextStr(HWND hwnd, int item, int subitem) {
-  const auto pbuf = std::make_unique<wchar_t[]>(PATHCCH_MAX_CCH);
+  const auto pbuf = std::make_unique_for_overwrite<wchar_t[]>(PATHCCH_MAX_CCH);
   pbuf[0] = 0;
   ListView_GetItemText(hwnd, item, subitem, pbuf.get(), PATHCCH_MAX_CCH);
   return pbuf.get();
@@ -106,6 +103,8 @@ MainDialog::MainDialog(HWND hwnd, void* prop_page)
 }
 
 MainDialog::~MainDialog() {
+  for (const auto icon : _icons)
+    if (icon) DestroyIcon(icon);
   _prop_page->Cancel(false);
   _prop_page->UnregisterWindow();
 }
@@ -183,6 +182,19 @@ void MainDialog::AddItemToFileList(LPCWSTR filename, LPCWSTR algorithm, LPCWSTR 
   SendNotifyMessageW(list, LVM_SETITEMTEXT, (WPARAM)item, (LPARAM)&lvitem);
 }
 
+void MainDialog::CopyText(const std::wstring& text) {
+  if (const auto error = utl::SetClipboardText(_hwnd, text)) {
+    MessageBoxW(_hwnd, utl::ErrorToString(error).c_str(), utl::GetString(IDS_ERROR).c_str(), MB_ICONERROR);
+  } else {
+    SetTempStatus(utl::GetString(IDS_COPIED).c_str(), 1000);
+  }
+}
+
+bool MainDialog::Confirm(int message) const {
+  return MessageBoxW(_hwnd, utl::GetString(message).c_str(), L"OpenHashTab",
+      MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+}
+
 void MainDialog::ListDoubleClick(int item, int subitem) {
   if (item == -1)
     return;
@@ -190,12 +202,11 @@ void MainDialog::ListDoubleClick(int item, int subitem) {
   // It's possible it will hold an error message
   const auto hash = ListView_GetItemTextStr(list, item, ColIndex_Hash);
   if (subitem == ColIndex_Hash) {
-    utl::SetClipboardText(_hwnd, hash);
+    CopyText(hash);
   } else {
     const auto name = ListView_GetItemTextStr(list, item, ColIndex_Filename);
-    utl::SetClipboardText(_hwnd, std::wstring{hash} + L" *" + name);
+    CopyText(hash + L" *" + name);
   }
-  SetTempStatus(utl::GetString(IDS_COPIED).c_str(), 1000);
 }
 
 void MainDialog::ListPopupMenu(POINT pt) {
@@ -216,7 +227,10 @@ void MainDialog::ListPopupMenu(POINT pt) {
   AppendMenuW(menu, 0, CTLSTR(COPY_HASH));
   AppendMenuW(menu, 0, CTLSTR(COPY_LINE));
   AppendMenuW(menu, 0, CTLSTR(COPY_FILE));
+  AppendMenuW(menu, 0, CTLSTR(COPY_PATH));
+  AppendMenuW(menu, ListView_GetSelectedCount(list) ? 0 : MF_GRAYED, CTLSTR(COPY_SELECTION));
   AppendMenuW(menu, 0, CTLSTR(COPY_EVERYTHING));
+  AppendMenuW(menu, 0, CTLSTR(OPEN_FOLDER));
 
 #undef CTLSTR
 
@@ -233,30 +247,33 @@ void MainDialog::ListPopupMenu(POINT pt) {
   if (!selection)
     return;
 
-  if (selection != IDM_COPY_EVERYTHING && item == -1)
-    return;
-
-  if (selection == IDM_COPY_HASH || selection == IDM_COPY_FILE) {
-    const auto col = selection == IDM_COPY_HASH ? ColIndex_Hash : ColIndex_Filename;
-    utl::SetClipboardText(_hwnd, ListView_GetItemTextStr(list, item, col));
-  } else if (selection == IDM_COPY_LINE) {
-    const auto str = ListView_GetItemTextStr(list, item, ColIndex_Filename)
-                     + L"\t" + ListView_GetItemTextStr(list, item, ColIndex_Algorithm)
-                     + L"\t" + ListView_GetItemTextStr(list, item, ColIndex_Hash);
-    utl::SetClipboardText(_hwnd, str);
-    return;
-  } else {
+  if (selection == IDM_COPY_SELECTION || selection == IDM_COPY_EVERYTHING) {
     std::wstringstream clipboard;
     for (auto i = 0; i < count; ++i) {
-      clipboard
-        << ListView_GetItemTextStr(list, i, ColIndex_Filename) << L"\t"
-        << ListView_GetItemTextStr(list, i, ColIndex_Algorithm) << L"\t"
-        << ListView_GetItemTextStr(list, i, ColIndex_Hash) << L"\r\n";
+      if (selection == IDM_COPY_SELECTION && !ListView_GetItemState(list, i, LVIS_SELECTED)) continue;
+      clipboard << ListView_GetItemTextStr(list, i, ColIndex_Filename) << L"\t"
+                << ListView_GetItemTextStr(list, i, ColIndex_Algorithm) << L"\t"
+                << ListView_GetItemTextStr(list, i, ColIndex_Hash) << L"\r\n";
     }
-    utl::SetClipboardText(_hwnd, clipboard.str());
+    CopyText(clipboard.str());
+    return;
   }
-
-  SetTempStatus(utl::GetString(IDS_COPIED).c_str(), 1000);
+  if (item == -1) return;
+  if (selection == IDM_COPY_HASH || selection == IDM_COPY_FILE) {
+    CopyText(ListView_GetItemTextStr(list, item, selection == IDM_COPY_HASH ? ColIndex_Hash : ColIndex_Filename));
+  } else if (selection == IDM_COPY_LINE) {
+    CopyText(ListView_GetItemTextStr(list, item, ColIndex_Filename)
+             + L"\t" + ListView_GetItemTextStr(list, item, ColIndex_Algorithm)
+             + L"\t" + ListView_GetItemTextStr(list, item, ColIndex_Hash));
+  } else if (const auto task = TaskAlgPairFromLVIndex(list, item).first) {
+    if (selection == IDM_COPY_PATH) CopyText(task->GetPath());
+    if (selection == IDM_OPEN_FOLDER) {
+      auto pidl = ILCreateFromPathW(task->GetPath().c_str());
+      const auto result = pidl ? SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0) : E_FAIL;
+      CoTaskMemFree(pidl);
+      if (FAILED(result)) MessageBoxW(_hwnd, utl::ErrorToString(result).c_str(), utl::GetString(IDS_ERROR).c_str(), MB_ICONERROR);
+    }
+  }
 }
 
 void MainDialog::ListSort(ColIndex col, bool desc) {
@@ -287,8 +304,18 @@ void MainDialog::ListSort(ColIndex col, bool desc) {
 std::string MainDialog::GetSumfileAsString(const Exporter* exporter, bool for_clipboard) {
   std::list<FileHashTask*> files;
   for (const auto& file : _prop_page->GetFiles())
-    files.push_back(file.get());
-  return exporter->GetExportString(&_prop_page->settings, for_clipboard, files);
+    if (!file->GetError()) {
+      const auto& name = file->GetDisplayName();
+      if (utl::UTF8ToWide(utl::WideToUTF8(name.c_str()).c_str()) != name) {
+        MessageBoxW(_hwnd, utl::ErrorToString(ERROR_NO_UNICODE_TRANSLATION).c_str(), utl::GetString(IDS_ERROR).c_str(), MB_ICONERROR);
+        return {};
+      }
+      files.push_back(file.get());
+    }
+  auto content = exporter->GetExportString(&_prop_page->settings, for_clipboard, files);
+  if (content.empty() && !files.empty())
+    MessageBoxW(_hwnd, utl::ErrorToString(ERROR_INVALID_NAME).c_str(), utl::GetString(IDS_ERROR).c_str(), MB_ICONERROR);
+  return content;
 }
 
 void MainDialog::SetTempStatus(LPCWSTR status, UINT time) {
@@ -325,6 +352,7 @@ INT_PTR MainDialog::DlgProc(UINT msg, WPARAM wparam, LPARAM lparam) {
     { &MainDialog::OnClipboardClicked,  WM_COMMAND, wnd::Match_wlh, MAKELONG(IDC_BUTTON_CLIPBOARD, BN_CLICKED) },
     { &MainDialog::OnSettingsClicked,   WM_COMMAND, wnd::Match_wlh, MAKELONG(IDC_BUTTON_SETTINGS, BN_CLICKED) },
     { &MainDialog::OnExportClicked,     WM_COMMAND, wnd::Match_wlh, MAKELONG(IDC_BUTTON_EXPORT, BN_CLICKED) },
+    { &MainDialog::OnRetryClicked,      WM_COMMAND, wnd::Match_wlh, MAKELONG(IDC_BUTTON_RETRY, BN_CLICKED) },
     { &MainDialog::OnCancelClicked,     WM_COMMAND, wnd::Match_wlh, MAKELONG(IDC_BUTTON_CANCEL, BN_CLICKED) },
     { &MainDialog::OnVTClicked,         WM_COMMAND, wnd::Match_wlh, MAKELONG(IDC_BUTTON_VT, BN_CLICKED) },
     { &MainDialog::OnSummaryClicked,    WM_COMMAND, wnd::Match_wlh, MAKELONG(IDC_BUTTON_SUMMARY, BN_CLICKED) },
@@ -345,11 +373,40 @@ INT_PTR MainDialog::OnInitDialog(UINT, WPARAM, LPARAM) {
   const auto icon = LoadIconW(utl::GetInstance(), MAKEINTRESOURCEW(IDI_ICON1));
   SendMessageW(_hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon);
 
+  // Explorer owns the property page size. Give a standalone window room for SHA-256.
+  if (!(GetWindowLongPtrW(_hwnd, GWL_STYLE) & WS_CHILD)) {
+    MONITORINFO monitor{sizeof(monitor)};
+    RECT rect{};
+    if (GetWindowRect(_hwnd, &rect) && GetMonitorInfoW(MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+      const auto& area = monitor.rcWork;
+      const auto width = std::min<int>(utl::GetDPIScaledPixels(_hwnd, 820), area.right - area.left);
+      if (width > rect.right - rect.left) {
+        const auto x = std::clamp(rect.left, area.left, area.right - width);
+        SetWindowPos(_hwnd, nullptr, x, rect.top, width, rect.bottom - rect.top, SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+    }
+  }
   utl::SetFontForChildren(_hwnd, _font.get());
 
-  utl::SetIconButton(_hwnd_BUTTON_SUMMARY, IDI_ICON_SUM);
-  utl::SetIconButton(_hwnd_BUTTON_VT, IDI_ICON_VT);
-  utl::SetIconButton(_hwnd_BUTTON_SETTINGS, IDI_ICON_COG);
+  const auto tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+      CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, _hwnd, nullptr, utl::GetInstance(), nullptr);
+  if (tips) {
+    for (const auto& [button, label] : {std::pair{_hwnd_BUTTON_SETTINGS, IDS_SETTINGS_TITLE},
+                                        std::pair{_hwnd_BUTTON_SUMMARY, IDS_SUMMARY}}) {
+      TOOLINFOW info{sizeof(info)};
+      info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+      info.hwnd = _hwnd;
+      info.uId = reinterpret_cast<UINT_PTR>(button);
+      auto caption = utl::GetString(label);
+      SetWindowTextW(button, caption.c_str());
+      info.lpszText = caption.data();
+      SendMessageW(tips, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+    }
+  }
+
+  _icons[0] = utl::SetIconButton(_hwnd_BUTTON_SUMMARY, IDI_ICON_SUM);
+  _icons[1] = utl::SetIconButton(_hwnd_BUTTON_VT, IDI_ICON_VT);
+  _icons[2] = utl::SetIconButton(_hwnd_BUTTON_SETTINGS, IDI_ICON_COG);
 
   utl::SetWindowTextStringFromTable(_hwnd_STATIC_CHECK_AGAINST, IDS_CHECK_AGAINST);
   utl::SetWindowTextStringFromTable(_hwnd_STATIC_EXPORT_TO, IDS_EXPORT_TO);
@@ -412,11 +469,41 @@ INT_PTR MainDialog::OnInitDialog(UINT, WPARAM, LPARAM) {
   }
 
   // !!! enabled algorithms MAY BE CHANGED by this call, if a sumfile is not in a enabled format according to extension
-  _prop_page->AddFiles();
+  utl::SetWindowTextStringFromTable(GetDlgItem(_hwnd, IDC_BUTTON_RETRY), IDS_RETRY);
+  Start(false);
+  return FALSE;
+}
 
+void MainDialog::Start(bool retry) {
+  if (!retry) _prop_page->AddFiles();
+  _awaiting_algorithms = !_prop_page->settings.HasAlgorithms();
+  if (_awaiting_algorithms) {
+    SetDlgItemTextW(_hwnd, IDC_PROGRESS_DETAILS, utl::GetString(IDS_NO_ALGORITHMS).c_str());
+    SetWindowTextW(_hwnd_STATIC_PROCESSING, L"");
+    ShowWindow(_hwnd_PROGRESS, SW_HIDE);
+    ShowWindow(_hwnd_BUTTON_CANCEL, SW_HIDE);
+    Button_Enable(_hwnd_BUTTON_SETTINGS, true);
+    return;
+  }
+  _count_match = _count_mismatch = _count_error = _count_unknown = 0;
+  _cancelled = _finished = false;
+  ListView_DeleteAllItems(_hwnd_HASH_LIST);
+  UpdateDefaultStatus(true);
+  for (const int id : {IDC_BUTTON_COMPARE, IDC_BUTTON_REPORT, IDC_BUTTON_SETTINGS, IDC_BUTTON_EXPORT,
+       IDC_BUTTON_CLIPBOARD, IDC_BUTTON_SUMMARY, IDC_BUTTON_VT, IDC_BUTTON_RETRY, IDC_EDIT_HASH})
+    EnableWindow(GetDlgItem(_hwnd, id), FALSE);
+  ShowWindow(GetDlgItem(_hwnd, IDC_BUTTON_RETRY), SW_HIDE);
+  ShowWindow(_hwnd_PROGRESS, SW_SHOW);
+  SendMessageW(_hwnd_PROGRESS, PBM_SETPOS, 0, 0);
+  ShowWindow(_hwnd_BUTTON_CANCEL, SW_SHOW);
+  Button_Enable(_hwnd_BUTTON_CANCEL, true);
+  ComboBox_ResetContent(_hwnd_COMBO_EXPORT);
   for (const auto& exporter : Exporter::k_exporters)
     if (exporter->IsEnabled(&_prop_page->settings))
-      ComboBox_AddString(_hwnd_COMBO_EXPORT, utl::UTF8ToWide(exporter->GetName()).c_str());
+    {
+      const auto index = ComboBox_AddString(_hwnd_COMBO_EXPORT, utl::UTF8ToWide(exporter->GetName()).c_str());
+      if (index >= 0) ComboBox_SetItemData(_hwnd_COMBO_EXPORT, index, reinterpret_cast<LPARAM>(exporter));
+    }
 
   ComboBox_SetCurSel(_hwnd_COMBO_EXPORT, 0);
 
@@ -428,10 +515,14 @@ INT_PTR MainDialog::OnInitDialog(UINT, WPARAM, LPARAM) {
 
   _started = GetTickCount64();
   SetTimer(_hwnd, k_progress_timer_id, 500, nullptr);
+  if (retry) _prop_page->RetryErrors();
+  else _prop_page->ProcessFiles();
   OnProgressTimer(0, 0, 0);
-  _prop_page->ProcessFiles();
+}
 
-  return FALSE;
+INT_PTR MainDialog::OnRetryClicked(UINT, WPARAM, LPARAM) {
+  if (_finished && _count_error) Start(true);
+  return TRUE;
 }
 
 void MainDialog::FileFinished(FileHashTask* file) {
@@ -464,15 +555,24 @@ void MainDialog::FileFinished(FileHashTask* file) {
     AddItemToFileList(
       file->GetDisplayName().c_str(),
       utl::GetString(IDS_ERROR).c_str(),
-      utl::ErrorToString(error).c_str(),
+      (error == ERROR_FILE_INVALID || error == ERROR_HANDLE_EOF ?
+          utl::GetString(IDS_FILE_CHANGED) : utl::ErrorToString(error)).c_str(),
       file->ToLparam(0)
     );
   }
 }
 
 INT_PTR MainDialog::OnAllFilesFinished(UINT, WPARAM, LPARAM) {
-  for (const auto& file : _prop_page->GetFiles())
-    FileFinished(file.get());
+  std::vector<FileHashTask*> sorted;
+  sorted.reserve(_prop_page->GetFiles().size());
+  for (const auto& file : _prop_page->GetFiles()) sorted.push_back(file.get());
+  std::sort(sorted.begin(), sorted.end(), [](const auto a, const auto b) {
+    return a->GetDisplayName() < b->GetDisplayName();
+  });
+  SendMessageW(_hwnd_HASH_LIST, WM_SETREDRAW, FALSE, 0);
+  for (const auto file : sorted) FileFinished(file);
+  SendMessageW(_hwnd_HASH_LIST, WM_SETREDRAW, TRUE, 0);
+  InvalidateRect(_hwnd_HASH_LIST, nullptr, TRUE);
 
   _finished = true;
   KillTimer(_hwnd, k_progress_timer_id);
@@ -481,8 +581,9 @@ INT_PTR MainDialog::OnAllFilesFinished(UINT, WPARAM, LPARAM) {
   // We only enable settings button after processing is done because changing enabled algorithms could result
   // in much more problems
   Button_Enable(_hwnd_BUTTON_SETTINGS, true);
-  Button_Enable(_hwnd_BUTTON_EXPORT, true);
-  Button_Enable(_hwnd_BUTTON_CLIPBOARD, true);
+  const bool any = _count_match || _count_mismatch || _count_unknown;
+  Button_Enable(_hwnd_BUTTON_EXPORT, any);
+  Button_Enable(_hwnd_BUTTON_CLIPBOARD, any && !_count_error && !_cancelled);
   EnableWindow(GetDlgItem(_hwnd, IDC_BUTTON_COMPARE), TRUE);
   EnableWindow(GetDlgItem(_hwnd, IDC_BUTTON_REPORT), TRUE);
 
@@ -495,21 +596,16 @@ INT_PTR MainDialog::OnAllFilesFinished(UINT, WPARAM, LPARAM) {
 
   ShowWindow(_hwnd_PROGRESS, 0);
   ShowWindow(_hwnd_BUTTON_CANCEL, 0);
+  const auto retry = GetDlgItem(_hwnd, IDC_BUTTON_RETRY);
+  EnableWindow(retry, _count_error != 0);
+  ShowWindow(retry, _count_error ? SW_SHOW : SW_HIDE);
 
   UpdateDefaultStatus();
 
-  const auto clip = utl::GetClipboardText(_hwnd);
-  // just ignore stupid long clipboard contents
-  if (clip.size() < std::numeric_limits<short>::max()) {
-    const auto find_hash = utl::FindHashInString(std::wstring_view{clip});
-    if (find_hash.size() >= 4) // at least 4 bytes for a valid hash
-    {
-      SetWindowTextW(_hwnd_EDIT_HASH, (clip.c_str()));
-      OnHashEditChanged(0, 0, 0); // fake a change as if the user pasted it
-    }
-  }
-
-  ListSort(ColIndex_Filename, false);
+  // Clipboard detection may choose algorithms, but only explicit input is a reference.
+  OnHashEditChanged(0, 0, 0);
+  _last_sort_col = ColIndex_Filename;
+  _last_sort_asc = true;
 
   return FALSE;
 }
@@ -520,12 +616,17 @@ INT_PTR MainDialog::OnFileProgress(UINT, WPARAM, LPARAM lparam) {
 }
 
 INT_PTR MainDialog::OnStatusUpdateTimer(UINT, WPARAM, LPARAM) {
+  KillTimer(_hwnd, k_status_update_timer_id);
   UpdateDefaultStatus(true);
   return FALSE;
 }
 
 INT_PTR MainDialog::OnProgressTimer(UINT, WPARAM, LPARAM) {
-  const auto text = ProgressText(_prop_page->GetProgress(), GetTickCount64() - _started, _finished || _cancelled);
+  const auto complete = _prop_page->GetCompletedCount();
+  auto text = std::to_wstring(complete) + L"/" + std::to_wstring(_prop_page->GetFiles().size()) + L"  " +
+      ProgressText(_prop_page->GetProgress(), GetTickCount64() - _started, _finished || _cancelled);
+  if (_finished && _count_error)
+    text = utl::GetString(IDS_ERROR_GROUP) + L" " + std::to_wstring(_count_error) + L"  " + text;
   SetWindowTextW(GetDlgItem(_hwnd, IDC_PROGRESS_DETAILS), text.c_str());
   return FALSE;
 }
@@ -542,6 +643,21 @@ INT_PTR MainDialog::OnHashListNotify(UINT, WPARAM, LPARAM lparam) {
     LVHITTESTINFO lvhtinfo = {lpnmia->ptAction};
     ListView_SubItemHitTest(_hwnd_HASH_LIST, &lvhtinfo);
     ListDoubleClick(lvhtinfo.iItem, lvhtinfo.iSubItem);
+    break;
+  }
+
+  case LVN_KEYDOWN: {
+    const auto key = reinterpret_cast<NMLVKEYDOWN*>(lparam)->wVKey;
+    if (key == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+      std::wstring lines;
+      for (int i = -1; (i = ListView_GetNextItem(_hwnd_HASH_LIST, i, LVNI_SELECTED)) != -1;) {
+        lines += ListView_GetItemTextStr(_hwnd_HASH_LIST, i, ColIndex_Hash) + L"\r\n";
+      }
+      if (!lines.empty()) {
+        lines.resize(lines.size() - 2);
+        CopyText(lines);
+      }
+    }
     break;
   }
 
@@ -568,26 +684,36 @@ INT_PTR MainDialog::OnHashListNotify(UINT, WPARAM, LPARAM lparam) {
 
 INT_PTR MainDialog::OnExportClicked(UINT, WPARAM, LPARAM) {
   const auto exporter = GetSelectedExporter(_hwnd_COMBO_EXPORT);
-  if (exporter && !_prop_page->GetFiles().empty()) {
+  if (_finished && exporter && (_count_match || _count_mismatch || _count_unknown)) {
+    const bool partial = _cancelled || _count_error;
+    if (partial && !Confirm(IDS_PARTIAL)) return TRUE;
     const auto ext = utl::UTF8ToWide(exporter->GetExtension());
     const auto path_and_basename = _prop_page->GetSumfileDefaultSavePathAndBaseName();
-    const auto name = path_and_basename.second + L"." + ext;
-    const auto is_shift = !!HIBYTE(GetKeyState(VK_SHIFT));
+    const auto name = path_and_basename.second + (partial ? L".partial." : L".") + ext;
+    const auto is_shift = !partial && !!HIBYTE(GetKeyState(VK_SHIFT));
     const auto sumfile_path = is_shift
                                 ? path_and_basename.first + name
-                                : utl::SaveDialog(_hwnd, path_and_basename.first.c_str(), name.c_str());
+                                : utl::SaveDialog(_hwnd, path_and_basename.first.c_str(), name.c_str(), !partial);
     if (!sumfile_path.empty()) {
+      const auto parent = sumfile_path.substr(0, sumfile_path.find_last_of(L"\\/") + 1);
+      if (!is_shift && _wcsicmp(utl::MakePathLongCompatible(parent).c_str(), path_and_basename.first.c_str()) != 0 &&
+          !Confirm(IDS_OTHER_FOLDER)) return TRUE;
+      const auto destination = utl::MakePathLongCompatible(sumfile_path);
+      const bool exists = GetFileAttributesW(destination.c_str()) != INVALID_FILE_ATTRIBUTES;
+      for (const auto& file : _prop_page->GetFiles()) {
+        const auto source = utl::MakePathLongCompatible(file->GetPath());
+        std::error_code ec;
+        if (!_wcsicmp(source.c_str(), destination.c_str()) ||
+            (exists && std::filesystem::equivalent(source, destination, ec))) {
+          MessageBoxW(_hwnd, utl::ErrorToString(ERROR_ALREADY_EXISTS).c_str(), utl::GetString(IDS_ERROR).c_str(), MB_ICONERROR);
+          return TRUE;
+        }
+      }
       const auto content = GetSumfileAsString(exporter, false);
-      const auto err = utl::SaveMemoryAsFile(sumfile_path.c_str(), content.c_str(), content.size());
+      if (content.empty()) return TRUE;
+      const auto err = utl::SaveMemoryAsFile(sumfile_path.c_str(), content.c_str(), content.size(), nullptr, !partial);
       if (err != ERROR_SUCCESS)
-        utl::FormattedMessageBox(
-          _hwnd,
-          L"Error",
-          MB_ICONERROR | MB_OK,
-          L"utl::SaveMemoryAsFile returned with error %08X: %s",
-          err,
-          utl::ErrorToString(err).c_str()
-        );
+        MessageBoxW(_hwnd, utl::ErrorToString(err).c_str(), utl::GetString(IDS_ERROR).c_str(), MB_ICONERROR);
     }
   }
 
@@ -596,7 +722,8 @@ INT_PTR MainDialog::OnExportClicked(UINT, WPARAM, LPARAM) {
 
 INT_PTR MainDialog::OnCancelClicked(UINT, WPARAM, LPARAM) {
   _cancelled = true;
-  _prop_page->Cancel(true);
+  Button_Enable(_hwnd_BUTTON_CANCEL, false);
+  _prop_page->Cancel(false);
 
   return FALSE;
 }
@@ -683,7 +810,8 @@ INT_PTR MainDialog::OnReportClicked(UINT, WPARAM, LPARAM) {
     const auto text = utl::GetWindowTextString(_hwnd_EDIT_HASH);
     const auto expected = _prop_page->settings.checkagainst_strict ?
         utl::HashStringToBytes(std::wstring_view(text)) : utl::FindHashInString(std::wstring_view(text));
-    SaveReport(_hwnd, VerificationReport(*_prop_page, expected), choice == 1 ? oht::ReportFormat::Json : oht::ReportFormat::Csv);
+    const bool use_input = !expected.empty() && !_prop_page->IsSumfile() && Confirm(IDS_REPORT_SOURCE);
+    SaveReport(_hwnd, VerificationReport(*_prop_page, use_input ? expected : std::vector<uint8_t>{}), choice == 1 ? oht::ReportFormat::Json : oht::ReportFormat::Csv);
   }
   return TRUE;
 }
@@ -739,6 +867,14 @@ INT_PTR MainDialog::OnHashEditChanged(UINT, WPARAM, LPARAM) {
     }
   }
 
+  if (edit_str.empty() && _finished) {
+    for (const auto& file : _prop_page->GetFiles()) {
+      if (file->IsAmbiguous()) {
+        text = utl::GetString(IDS_AMBIGUOUS);
+        break;
+      }
+    }
+  }
   SetWindowTextW(_hwnd_STATIC_CHECK_RESULT, text.c_str());
   _check_against_color = color;
   //RedrawWindow(_hwnd_EDIT_HASH, nullptr, nullptr, 0);
@@ -775,22 +911,32 @@ INT_PTR MainDialog::OnEditColor(UINT, WPARAM wparam, LPARAM lparam) {
 
 INT_PTR MainDialog::OnClipboardClicked(UINT, WPARAM, LPARAM) {
   const auto exporter = GetSelectedExporter(_hwnd_COMBO_EXPORT);
-  if (!_prop_page->GetFiles().empty() && exporter) {
+  if (_finished && !_count_error && !_cancelled && !_prop_page->GetFiles().empty() && exporter) {
     const auto str = GetSumfileAsString(exporter, true);
-    utl::SetClipboardText(_hwnd, utl::UTF8ToWide(str.c_str()));
+    if (!str.empty()) CopyText(utl::UTF8ToWide(str.c_str()));
   }
 
   return FALSE;
 }
 
 INT_PTR MainDialog::OnSettingsClicked(UINT, WPARAM, LPARAM) {
+  Settings saved;
   DialogBoxParamW(
     ATL::_AtlBaseModule.GetResourceInstance(),
     MAKEINTRESOURCEW(IDD_SETTINGS),
     _hwnd,
     &wnd::DlgProcClassBinder<SettingsDialog>,
-    reinterpret_cast<LPARAM>(&_prop_page->settings)
+    reinterpret_cast<LPARAM>(&saved)
   );
+  // A completed operation and its retries keep their actual algorithm set.
+  if (!_awaiting_algorithms)
+    std::copy(std::begin(_prop_page->settings.algorithms), std::end(_prop_page->settings.algorithms), saved.algorithms);
+  _prop_page->settings = saved;
+  if (_awaiting_algorithms && saved.HasAlgorithms()) Start(false);
+  else if (_finished) {
+    OnHashEditChanged(0, 0, 0);
+    InvalidateRect(_hwnd_HASH_LIST, nullptr, TRUE);
+  }
 
   return FALSE;
 }

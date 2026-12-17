@@ -15,15 +15,25 @@
 //    along with OpenHashTab.  If not, see <https://www.gnu.org/licenses/>.
 #pragma once
 
-
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wall"
-#pragma clang diagnostic ignored "-Wsuggest-destructor-override"
-#pragma clang diagnostic ignored "-Wsign-conversion"
-#include <blockingconcurrentqueue.h>
-#pragma clang diagnostic pop
-
-
 class FileHashTask;
 
-extern moodycamel::ConcurrentQueue<FileHashTask*> g_read_queue;
+// A slot covers a file, its active hash contexts and one 2 MiB buffer.
+// The waiting links live in FileHashTask so enqueue cannot fail under pressure.
+class ReadQueue {
+  std::mutex _mutex;
+  size_t _available;
+  FileHashTask* _front{};
+  FileHashTask* _back{};
+
+  void Unlink(FileHashTask* task);
+
+public:
+  explicit ReadQueue(size_t slots) : _available(slots) {}
+  enum class Admission { Start, Waiting, Cancelled };
+
+  Admission Acquire(FileHashTask* task);
+  FileHashTask* Release();
+  bool Remove(FileHashTask* task);
+};
+
+extern ReadQueue g_read_queue;

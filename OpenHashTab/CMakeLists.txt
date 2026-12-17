@@ -51,8 +51,6 @@ set(CTRE_BUILD_TESTS OFF)
 set(CTRE_BUILD_PACKAGE OFF)
 add_subdirectory(compile-time-regular-expressions)
 
-add_subdirectory(concurrentqueue)
-
 add_library(tiny-json STATIC tiny-json/tiny-json.c)
 target_include_directories(tiny-json PUBLIC tiny-json)
 

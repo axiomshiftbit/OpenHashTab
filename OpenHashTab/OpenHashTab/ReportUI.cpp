@@ -12,6 +12,7 @@ std::wstring ResultStatusText(oht::ResultStatus status) {
   case oht::ResultStatus::Mismatch: return utl::GetString(IDS_MISMATCH_GROUP);
   case oht::ResultStatus::MissingLeft: return utl::GetString(IDS_RESULT_MISSING_LEFT);
   case oht::ResultStatus::MissingRight: return utl::GetString(IDS_RESULT_MISSING_RIGHT);
+  case oht::ResultStatus::Unverified: return utl::GetString(IDS_UNVERIFIED);
   case oht::ResultStatus::Cancelled: return utl::GetString(IDS_CANCELLED);
   default: return utl::GetString(IDS_ERROR);
   }
@@ -39,38 +40,52 @@ static std::string HexString(const std::vector<uint8_t>& bytes) {
 std::vector<oht::ResultRow> VerificationReport(const Coordinator& coordinator, const std::vector<uint8_t>& check_against) {
   std::vector<oht::ResultRow> rows;
   for (const auto& file : coordinator.GetFiles()) {
-    const auto path = utl::WideToUTF8(file->GetDisplayName().c_str());
+    const bool use_input = file->GetExpectedHashes().empty() && !check_against.empty();
+    const auto add = [&](oht::ResultRow row) {
+      oht::SetResultPath(row, file->GetDisplayName());
+      if (!row.expected.empty()) row.source = use_input ? "input" : "manifest";
+      if (file->IsAmbiguous() && row.status == oht::ResultStatus::Match)
+        row.status = oht::ResultStatus::Unverified;
+      row.attempts = file->GetAttempts();
+      rows.push_back(std::move(row));
+    };
     if (const auto error = file->GetError()) {
       const auto status = error == ERROR_CANCELLED || error == ERROR_OPERATION_ABORTED ?
           oht::ResultStatus::Cancelled : oht::ResultStatus::Error;
       const auto message = std::to_string(error) + ": " + utl::WideToUTF8(utl::ErrorToString(error).c_str());
       const auto index = coordinator.GetSumfileAlgorithm();
-      const std::string name = index >= 0 && check_against.empty() ? LegacyHashAlgorithm::Algorithms()[index].GetName() : "";
-      if (!check_against.empty()) rows.push_back({path, {}, HexString(check_against), {}, status, message});
+      const std::string name = index >= 0 && !use_input ? LegacyHashAlgorithm::Algorithms()[index].GetName() : "";
+      if (use_input) add({{}, {}, HexString(check_against), {}, status, message});
       else if (!file->GetExpectedHashes().empty()) {
         for (const auto& expected : file->GetExpectedHashes()) {
           const auto algorithm = expected.algorithm >= 0 ? LegacyHashAlgorithm::Algorithms()[expected.algorithm].GetName() : "";
-          rows.push_back({path, algorithm, HexString(expected.value), {}, status, message});
+          add({{}, algorithm, HexString(expected.value), {}, status, message});
         }
-      } else rows.push_back({path, name, {}, {}, status, message});
+      } else add({{}, name, {}, {}, status, message});
       continue;
     }
+    bool input_applied = false;
     for (const auto& algorithm : LegacyHashAlgorithm::Algorithms()) {
       const auto& actual = file->GetHashResult()[algorithm.Idx()];
       if (actual.empty()) continue;
       std::vector<const std::vector<uint8_t>*> expected;
-      if (!check_against.empty()) {
-        if (check_against.size() == actual.size()) expected.push_back(&check_against);
+      if (use_input) {
+        if (check_against.size() == actual.size()) {
+          expected.push_back(&check_against);
+          input_applied = true;
+        }
       } else {
         for (const auto& entry : file->GetExpectedHashes()) if (entry.AppliesTo(algorithm)) expected.push_back(&entry.value);
       }
-      if (expected.empty()) rows.push_back({path, algorithm.GetName(), {}, HexString(actual), oht::ResultStatus::Computed, {}});
+      if (expected.empty()) add({{}, algorithm.GetName(), {}, HexString(actual), oht::ResultStatus::Computed, {}});
       for (const auto value : expected) {
-        rows.push_back({path, algorithm.GetName(), HexString(*value), HexString(actual),
+        add({{}, algorithm.GetName(), HexString(*value), HexString(actual),
             *value == actual ? oht::ResultStatus::Match : oht::ResultStatus::Mismatch, {}});
       }
     }
-    if (check_against.empty()) {
+    if (use_input && !input_applied)
+      add({{}, {}, HexString(check_against), {}, oht::ResultStatus::Unverified, {}});
+    if (!use_input) {
       const auto& algorithms = LegacyHashAlgorithm::Algorithms();
       for (const auto& entry : file->GetExpectedHashes()) {
         const bool reported = std::any_of(std::begin(algorithms), std::end(algorithms), [&](const auto& algorithm) {
@@ -78,7 +93,7 @@ std::vector<oht::ResultRow> VerificationReport(const Coordinator& coordinator, c
         });
         if (!reported) {
           const auto name = entry.algorithm >= 0 ? algorithms[entry.algorithm].GetName() : "";
-          rows.push_back({path, name, HexString(entry.value), {}, oht::ResultStatus::Mismatch, {}});
+          add({{}, name, HexString(entry.value), {}, oht::ResultStatus::Mismatch, {}});
         }
       }
     }

@@ -314,6 +314,21 @@ static void CALLBACK inspect_comparison(HWND, UINT, UINT_PTR timer, DWORD) {
       IsWindowEnabled(GetDlgItem(window, IDC_COMPARE_CSV)) && !IsWindowEnabled(GetDlgItem(window, IDC_COMPARE_CANCEL));
   comparison_checked &= GetWindowTextLengthW(GetDlgItem(window, IDC_COMPARE_SUMMARY)) > 0 &&
       GetWindowTextLengthW(GetDlgItem(window, IDC_COMPARE_PROGRESS)) > 0;
+  const auto filter = GetDlgItem(window, IDC_COMPARE_FILTER);
+  comparison_checked &= SendMessageW(filter, CB_GETCOUNT, 0, 0) == 7;
+  for (const auto index : {1, 6, 0}) {
+    SendMessageW(filter, CB_SETCURSEL, index, 0);
+    SendMessageW(window, WM_COMMAND, MAKEWPARAM(IDC_COMPARE_FILTER, CBN_SELCHANGE), reinterpret_cast<LPARAM>(filter));
+    comparison_checked &= ListView_GetItemCount(list) == (index == 1 ? 0 : 1);
+    comparison_checked &= !!IsWindowEnabled(GetDlgItem(window, IDC_COMPARE_VISIBLE)) == (index != 1);
+  }
+  SetDlgItemTextW(window, IDC_COMPARE_SEARCH, L"absent-file-314");
+  comparison_checked &= ListView_GetItemCount(list) == 0 && IsWindowEnabled(GetDlgItem(window, IDC_COMPARE_JSON));
+  SetDlgItemTextW(window, IDC_COMPARE_SEARCH, L"");
+  comparison_checked &= ListView_GetItemCount(list) == 1;
+  SetDlgItemTextW(window, IDC_COMPARE_RIGHT, L"");
+  comparison_checked &= ListView_GetItemCount(list) == 0 && !IsWindowEnabled(GetDlgItem(window, IDC_COMPARE_JSON)) &&
+      !IsWindowEnabled(GetDlgItem(window, IDC_COMPARE_CSV)) && !IsWindowEnabled(GetDlgItem(window, IDC_COMPARE_VISIBLE));
   KillTimer(nullptr, timer);
   EndDialog(window, IDCANCEL);
 }
@@ -336,6 +351,8 @@ static bool window_and_popup_menus(IContextMenu* context) {
     Sleep(50);
   }
   if (ListView_GetItemCount(list) == 0) return false;
+  if ((GetWindowLongW(GetDlgItem(window, IDC_COMBO_EXPORT), GWL_STYLE) & 3) != CBS_DROPDOWNLIST ||
+      IsWindowVisible(GetDlgItem(window, IDC_BUTTON_RETRY)) || GetWindowTextLengthW(GetDlgItem(window, IDC_EDIT_HASH))) return false;
   for (const auto id : {IDC_STATIC_CHECK_AGAINST, IDC_STATIC_EXPORT_TO, IDC_STATIC_PROCESSING,
                        IDC_BUTTON_CLIPBOARD, IDC_BUTTON_EXPORT, IDC_BUTTON_COMPARE, IDC_BUTTON_REPORT, IDC_PROGRESS_DETAILS}) {
     if (!GetWindowTextLengthW(GetDlgItem(window, id))) {

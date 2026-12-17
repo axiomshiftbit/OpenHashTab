@@ -7,15 +7,18 @@ set(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 set(EXT "${ROOT}/Algorithms/extended")
 set(XKCP "${ROOT}/Algorithms/XKCP/XKCP/lib")
 include("${ROOT}/Algorithms/XKCP/PatchAlignment.cmake")
+include("${ROOT}/Algorithms/XKCP/PatchKangarooTwelve.cmake")
 add_executable(ExtendedHashTests ../ExtendedHashTests.cpp
     ${EXT}/blake2/blake2b-ref.c ${EXT}/blake2/blake2s-ref.c
     ${EXT}/sphlib/groestl.c ${EXT}/sphlib/jh.c ${EXT}/sphlib/whirlpool.c
     ${EXT}/skein/skein.c ${EXT}/skein/skein_block.c
     ${EXT}/kupyna/kupyna256.c ${EXT}/kupyna/kupyna512.c ${EXT}/kupyna/kupyna_tables.c
     ${XKCP}/high/TurboSHAKE/TurboSHAKE.c
+    ${K12_OUTPUT_DIR}/KangarooTwelve.c
     ${KECCAK_ALIGNMENT_SOURCE}
     ${XKCP}/high/Keccak/FIPS202/KeccakHash.c ${XKCP}/high/Keccak/KeccakSponge.c)
 target_include_directories(ExtendedHashTests PRIVATE ${EXT}
+    ${K12_OUTPUT_DIR} ${XKCP}/high/common
     ${ROOT}/Algorithms/XKCP ${XKCP}/low/common ${XKCP}/common
     ${XKCP}/low/KeccakP-1600/common ${XKCP}/low/KeccakP-1600/plain-64bits/u6
     ${XKCP}/low/KeccakP-1600/plain-64bits ${XKCP}/high/TurboSHAKE ${XKCP}/high/Keccak ${XKCP}/high/Keccak/FIPS202)

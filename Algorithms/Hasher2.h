@@ -115,8 +115,9 @@ public:
   constexpr HashBox() {}
 
   HashBox(const HashAlgorithm& algorithm, const uint64_t* params)
-    : _algorithm(&algorithm)
-    , _ctx(_algorithm->_factory_fn(_aligned_malloc(_algorithm->_ctx_size, _algorithm->_ctx_align), params)) {}
+  {
+    Initialize(algorithm, params);
+  }
 
   ~HashBox() {
     if(_ctx)
@@ -156,7 +157,11 @@ public:
       _ctx = nullptr;
     }
     _algorithm = &algorithm;
-    _ctx = _algorithm->_factory_fn(_aligned_malloc(_algorithm->_ctx_size, _algorithm->_ctx_align) ,params);
+    if (auto* storage = _aligned_malloc(_algorithm->_ctx_size, _algorithm->_ctx_align)) {
+      _ctx = _algorithm->_factory_fn(storage, params);
+      if (!_ctx)
+        _aligned_free(storage);
+    }
   }
 
   bool IsInitialized() const { return _ctx != nullptr; }

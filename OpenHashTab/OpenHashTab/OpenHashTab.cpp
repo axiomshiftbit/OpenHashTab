@@ -248,8 +248,7 @@ HRESULT COpenHashTabShlExt::QueryContextMenu(
   _In_ UINT idCmdLast,
   _In_ UINT uFlags
 ) {
-  UNREFERENCED_PARAMETER(indexMenu);
-  UNREFERENCED_PARAMETER(idCmdLast);
+  if (idCmdFirst > idCmdLast) return S_OK;
 
   // If the flags include CMF_DEFAULTONLY then we shouldn't do anything.
   if (uFlags & CMF_DEFAULTONLY)
@@ -259,13 +258,13 @@ HRESULT COpenHashTabShlExt::QueryContextMenu(
   if (uFlags & CMF_VERBSONLY)
     return S_OK;
 
-  InsertMenuW(
+  if (!InsertMenuW(
     hmenu,
     indexMenu,
     MF_BYPOSITION,
     idCmdFirst,
     utl::GetString(IDS_HASHES).c_str()
-  );
+  )) return E_FAIL;
 
   return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, 1);
 }
@@ -285,6 +284,12 @@ HRESULT COpenHashTabShlExt::InvokeCommand(
       &wnd::DlgProcClassBinder<MainDialog>,
       reinterpret_cast<LPARAM>(coordinator)
     );
+    if (!dialog) {
+      const auto error = GetLastError();
+      delete coordinator;
+      _AtlModule.Unlock();
+      return HRESULT_FROM_WIN32(error ? error : ERROR_INVALID_WINDOW_HANDLE);
+    }
     ShowWindow(dialog, SW_SHOW);
 
     return S_OK;

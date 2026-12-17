@@ -12,6 +12,10 @@ namespace oht {
 using ProgressCallback = std::function<void(ProgressSnapshot)>;
 std::vector<ResultRow> HashPaths(const std::vector<std::wstring>& paths, const LegacyHashAlgorithm& algorithm,
     const std::atomic<bool>& cancelled, ProgressCallback progress = {});
+std::vector<ResultRow> HashPaths(const std::vector<std::wstring>& paths, const std::vector<const LegacyHashAlgorithm*>& algorithms,
+    const std::atomic<bool>& cancelled, ProgressCallback progress = {});
+std::vector<ResultRow> CreateManifest(const std::wstring& path, const std::wstring& output, const LegacyHashAlgorithm& algorithm,
+    const std::atomic<bool>& cancelled, ProgressCallback progress = {});
 std::vector<ResultRow> ComparePaths(const std::wstring& left, const std::wstring& right, const LegacyHashAlgorithm& algorithm,
     const std::atomic<bool>& cancelled, ProgressCallback progress = {});
 std::vector<ResultRow> VerifySumfile(const std::wstring& path, const LegacyHashAlgorithm& algorithm,

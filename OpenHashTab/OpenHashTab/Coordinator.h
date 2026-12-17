@@ -17,6 +17,7 @@
 #include "path.h"
 #include "Settings.h"
 #include "Progress.h"
+#include <condition_variable>
 
 class FileHashTask;
 
@@ -31,12 +32,17 @@ private:
   uint64_t _size_total{};
   std::atomic<uint64_t> _size_progressed{};
   std::list<std::unique_ptr<FileHashTask>> _file_tasks;
-  std::mutex _window_mutex{};
-  std::atomic<unsigned> _references{};
-  std::atomic<unsigned> _files_not_finished{};
+  mutable std::mutex _window_mutex{};
+  mutable std::condition_variable _completion;
+  unsigned _references{};
+  unsigned _files_not_finished{};
+  std::atomic<unsigned> _completed_count{};
+  std::atomic<bool> _cancelled{};
+  std::vector<unsigned> _active_algorithms;
   bool _is_sumfile{};
 
   void AddFile(const std::wstring& path, const ProcessedFileList::FileInfo& fi);
+  void StartBatch(const std::vector<FileHashTask*>& tasks);
 
 public:
   Coordinator(std::list<std::wstring> files);
@@ -50,6 +56,7 @@ public:
 
   void AddFiles();
   void ProcessFiles();
+  void RetryErrors();
   void Cancel(bool wait = true);
   void WaitForCompletion() const;
   void FileCompletionCallback(FileHashTask* file);
@@ -60,6 +67,9 @@ public:
 
   bool IsSumfile() const { return _is_sumfile; }
   int GetSumfileAlgorithm() const { return _files.sumfile_type; }
+  const std::vector<unsigned>& GetActiveAlgorithms() const { return _active_algorithms; }
+  bool IsCancelled() const { return _cancelled.load(); }
+  unsigned GetCompletedCount() const { return _completed_count.load(); }
   oht::ProgressSnapshot GetProgress() const { return {_size_progressed.load(), _size_total}; }
 
   std::pair<std::wstring, std::wstring> GetSumfileDefaultSavePathAndBaseName();

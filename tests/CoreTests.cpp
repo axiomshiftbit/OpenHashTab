@@ -3,6 +3,8 @@
 #include "ReportUI.h"
 #include "ProgressText.h"
 #include "FileHashTask.h"
+#include "Queues.h"
+#include <thread>
 #include "SumFileParser.h"
 #include "Exporter.h"
 #include "utl.h"
@@ -58,6 +60,12 @@ static void network_responses() {
   http_reply.http_code = 200;
   http_reply.body = R"({"tag_name":"v3.1.2"})";
   check(utl::GetLatestVersion() == utl::Version{3, 1, 2}, "parse a valid update response");
+  for (auto tag : {"v3.1.4-rc1", "v3.1.4.9", "v65536.1.2", "v3. 1.0", "v3.1."}) {
+    http_reply.body = std::string(R"({"tag_name":")") + tag + R"("})";
+    bool rejected = false;
+    try { (void)utl::GetLatestVersion(); } catch (const std::runtime_error&) { rejected = true; }
+    check(rejected, "require an exact three-component release tag");
+  }
   http_reply.body = R"({"data":[]})";
   check(vt::Query({}, 0).empty(), "empty VirusTotal request has no file reports");
   for (const auto body : {"", "{", "[]", R"({"data":false})", R"({"tag_name":false})"}) {
@@ -102,13 +110,13 @@ static void write(const std::filesystem::path& file, const std::string& contents
   out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
   check(static_cast<bool>(out), "write test fixture");
 }
-static FileSumList parse(const std::string& text) {
+static FileSumList parse(const std::string& text, std::wstring_view path = {}) {
   const auto file = root / L"checksums.txt";
   write(file, text);
   auto handle = utl::OpenForRead(file.wstring());
   check(handle != INVALID_HANDLE_VALUE, "open sumfile");
   FileSumList result;
-  const auto error = TryParseSumFile(handle, result);
+  const auto error = TryParseSumFile(handle, result, path);
   CloseHandle(handle);
   check(error == ERROR_SUCCESS, "parse sumfile");
   return result;
@@ -347,6 +355,43 @@ static void parsers() {
   }
   check(parse("NSRBw== *file.bin\n").empty(), "malformed base64 sumfile");
   check(parse("352441c2\n").size() == 1, "single hash");
+  check(parse(";lost.txt 352441c2\na.txt 352441c2\n", L"old.sfv").empty(),
+      "cannot silently confirm the rest of an ambiguous old SFV export");
+  check(parse("; lost.txt 352441c2\na.txt 352441c2\n", L"old.sfv").empty(),
+      "an old SFV filename may also start with semicolon and space");
+  check(parse("; lost.txt 352441c2\na.txt 352441c2\n", L"old.txt").empty(),
+      "an ambiguous semicolon record cannot be skipped without the SFV extension");
+  check(parse("#lost 352441c2\n352441C2  scans.bin 352441C2\n", L"old.txt").empty(),
+      "a possible SFV record followed by a dual-format record cannot silently become a GNU comment");
+  check(parse("#lost 352441c2\n352441C2  scans.bin 352441C2\n", L"old.sfv").size() == 2,
+      "an explicit SFV extension resolves the same two records");
+  check(parse("; comment 2026-12-17\na.txt 352441c2\n", L"old.sfv").size() == 1,
+      "ordinary SFV comments remain comments");
+  for (const std::string label : {"BLAKE3", "SHA-256"}) {
+    const auto result = parse("#" + label + "#file.bin#1970.01.01@00.00:00\n" +
+        std::string(64, '0') + " *file.bin\n", L"checks.hash");
+    check(result.size() == 1 && result.front().algorithm == LegacyHashAlgorithm::IdxByName(label.c_str()),
+        "Corz labels accept the algorithm's displayed name");
+  }
+  const auto spaced = parse("35 24 41 c2\n");
+  check(spaced.size() == 1 && spaced.front().first.empty() && spaced.front().second.size() == 4,
+      "a spaced bare digest is valid");
+  for (const std::string name : {"12", "2026", "deadbeef"}) {
+    const auto sfv_numeric = parse(name + " 352441c2\n");
+    const auto gnu_numeric = parse(std::string(64, 'a') + "  " + name + "\n");
+    check(sfv_numeric.size() == 1 && sfv_numeric.front().first == name && sfv_numeric.front().second.size() == 4,
+        "numeric SFV filename is not merged into digest");
+    check(gnu_numeric.size() == 1 && gnu_numeric.front().first == name && gnu_numeric.front().second.size() == 32,
+        "numeric GNU filename is not merged into digest");
+  }
+  for (const std::string name : {"352441C2  scans.bin", "Document  scans.bin"}) {
+    const auto line = name + " 352441c2\n";
+    const auto hinted = parse(line, L"old.SFV");
+    check(hinted.size() == 1 && hinted.front().first == name && hinted.front().second.size() == 4,
+        "SFV extension disambiguates GNU-looking filenames");
+    const auto mixed = parse(line + "ordinary 352441c2\n");
+    check(mixed.size() == 2 && mixed.front().first == name, "later SFV row disambiguates a leading GNU-looking row");
+  }
   const std::string nul("352441c2 *file\0hidden.bin\n", 26);
   check(parse(nul).empty(), "embedded NUL filename rejected");
   DWORD before{}, after{};
@@ -407,6 +452,9 @@ static void manifest_file_and_algorithm() {
     check(c.GetFiles().size() == 1 && !c.GetFiles().front()->GetError(), "open manifest target");
     check(c.GetFiles().front()->GetMatchState() == group, "manifest file verdict");
     const auto rows = VerificationReport(c, {});
+    const auto with_input = VerificationReport(c, std::vector<uint8_t>(8, 1));
+    check(oht::WriteReport(rows, oht::ReportFormat::Json) == oht::WriteReport(with_input, oht::ReportFormat::Json),
+          "an additional check cannot displace the manifest verdict");
     const auto compared = std::count_if(rows.begin(), rows.end(), [](const auto& row) { return !row.expected.empty(); });
     check(static_cast<size_t>(compared) == expected.size(), "report compares only applicable entries");
     for (const auto& entry : expected) {
@@ -431,10 +479,65 @@ static void manifest_file_and_algorithm() {
   const auto mixed = folder / L"checks.sums";
   write(mixed, md5 + " *sample.bin\n" + sha + " *sample.bin\n");
   verify(mixed, sha_index, {{"MD5", md5, Status::Match}, {"SHA-256", sha, Status::Match}});
+  write(mixed, "#md5#sample.bin#1970.01.01@00.00:00\n" + md5 + " *sample.bin\n"
+               "#sha256#sample.bin#1970.01.01@00.00:00\n" + sha + " *sample.bin\n");
+  verify(mixed, sha_index, {{"MD5", md5, Status::Match}, {"SHA-256", sha, Status::Match}});
+  const auto ed2k = LegacyHashAlgorithm::IdxByName("eD2k");
+  const auto old = LegacyHashAlgorithm::IdxByName("eD2k (Old)");
+  write(mixed, "a448017aaf21d8525fc10ae87aa6729d *sample.bin\n");
+  Coordinator ambiguous({mixed.wstring()});
+  ambiguous.settings.hash_sumfile_too.SetNoSave(false);
+  for (const auto& algorithm : LegacyHashAlgorithm::Algorithms())
+    ambiguous.settings.algorithms[algorithm.Idx()].SetNoSave(algorithm.Idx() == ed2k || algorithm.Idx() == old);
+  ambiguous.AddFiles();
+  ambiguous.ProcessFiles();
+  ambiguous.WaitForCompletion();
+  const auto& task = ambiguous.GetFiles().front();
+  check(task->IsAmbiguous() && task->GetMatchState() == FileHashTask::MatchState_None &&
+        task->MatchesAlgorithm(ed2k) && task->MatchesAlgorithm(old), "do not silently pick one of two identical values");
+}
+
+static void sfv_names() {
+  check(EscapeSfvFilename("abc ", false).empty(), "SFV cannot represent a trailing space");
+  check(EscapeSfvFilename("abc", true) == "abc", "ordinary SFV name unchanged");
+  const auto folder = root / L"sfv-names";
+  std::list<std::wstring> paths;
+  for (const auto name : {L";lost.txt", L"352441C2  scans.bin", L"Document  scans.bin", L"12", L"#cover", L"a.txt"}) {
+    const auto file = folder / name;
+    write(file, "abc");
+    paths.emplace_back(file.wstring());
+  }
+  const auto crc = LegacyHashAlgorithm::IdxByName("CRC32");
+  Coordinator c(paths);
+  for (const auto& algorithm : LegacyHashAlgorithm::Algorithms())
+    c.settings.algorithms[algorithm.Idx()].SetNoSave(algorithm.Idx() == crc);
+  c.settings.look_for_sumfiles.SetNoSave(false);
+  c.AddFiles();
+  c.ProcessFiles();
+  c.WaitForCompletion();
+  std::list<FileHashTask*> tasks;
+  for (const auto& file : c.GetFiles()) tasks.push_back(file.get());
+  const auto manifest = folder / L"checks.sfv";
+  for (const bool forward : {false, true}) {
+    c.settings.sumfile_forward_slashes.SetNoSave(forward);
+    c.settings.sumfile_banner.SetNoSave(!forward);
+    write(manifest, Exporter::k_exporters.back()->GetExportString(&c.settings, false, tasks));
+    Coordinator verify({manifest.wstring()});
+    verify.settings.hash_sumfile_too.SetNoSave(false);
+    verify.AddFiles();
+    verify.ProcessFiles();
+    verify.WaitForCompletion();
+    check(verify.GetFiles().size() == paths.size(), "SFV round trip retains all names");
+    for (const auto& file : verify.GetFiles())
+      check(!file->GetError() && file->GetMatchState() == crc && std::any_of(paths.begin(), paths.end(),
+          [&](const auto& path) { return file->GetDisplayName() == std::filesystem::path(path).filename().wstring(); }),
+          "SFV round trip verifies the exact original file");
+  }
 }
 
 static void file_hashing() {
   manifest_file_and_algorithm();
+  sfv_names();
   const auto tree = root / L"reparse";
   write(tree / L"target.txt", "abc");
   check(CreateSymbolicLinkW((tree / L"alias.txt").c_str(), (tree / L"target.txt").c_str(), 0) != FALSE, "create file symlink fixture");
@@ -455,6 +558,10 @@ static void file_hashing() {
     check(row.status == oht::ResultStatus::Computed && row.expected.empty() && !row.actual.empty(), "computed report fields");
   const auto check_hash = digest(*LegacyHashAlgorithm::ByName("SHA-256"), "abc", 1);
   const auto checked_report = VerificationReport(coordinator, check_hash);
+  const auto unsupported = VerificationReport(coordinator, std::vector<uint8_t>(3, 1));
+  check(std::any_of(unsupported.begin(), unsupported.end(), [](const auto& row) {
+    return row.status == oht::ResultStatus::Unverified && row.expected == "010101" && row.source == "input";
+  }), "report retains an input that cannot be checked");
   bool checked_sha256 = false;
   for (const auto& row : checked_report) if (row.algorithm == "SHA-256") {
     checked_sha256 = row.status == oht::ResultStatus::Match && row.actual == row.expected;
@@ -483,13 +590,37 @@ static void file_hashing() {
     }
     const auto dot_hash = Exporter::k_exporters[LegacyHashAlgorithm::k_count];
     const auto original = dot_hash->GetExportString(&coordinator.settings, false, tasks);
+    const auto labeled = parse(original, L"checks.hash");
+    check(labeled.size() == LegacyHashAlgorithm::k_count, "all .hash entries were parsed");
+    int idx = 0;
+    for (const auto& entry : labeled)
+      check(entry.algorithm == idx++, ".hash entries retain exact algorithm identities");
     coordinator.settings.algorithms[0].SetNoSave(false);
     check(dot_hash->GetExportString(&coordinator.settings, false, tasks) == original, "export uses the completed calculation");
     coordinator.settings.algorithms[0].SetNoSave(true);
     for (const auto& algorithm : LegacyHashAlgorithm::Algorithms()) {
       const auto exporter = Exporter::k_exporters[algorithm.Idx()];
-      const auto result = parse(exporter->GetExportString(&coordinator.settings, false, tasks));
-      check(result.size() == 1 && result.front().second == task->GetHashResult()[algorithm.Idx()], "algorithm export/import round trip");
+      const auto contents = exporter->GetExportString(&coordinator.settings, false, tasks);
+      const auto result = parse(contents);
+      check(result.size() == 1 && result.front().first == utl::WideToUTF8(file.filename().c_str()) &&
+            result.front().second == task->GetHashResult()[algorithm.Idx()], "algorithm export/import round trip");
+      for (auto ext = algorithm.GetExtensions(); *ext; ++ext) {
+        auto name = L"CHECKS." + utl::UTF8ToWide(*ext);
+        CharUpperBuffW(name.data(), static_cast<DWORD>(name.size()));
+        check(SumFileAlgorithm(name) == algorithm.Idx(), "every extension selects exactly its own algorithm");
+      }
+      const auto saved = root / (L"checks." + utl::UTF8ToWide(exporter->GetExtension()));
+      write(saved, contents);
+      Coordinator opening({saved.wstring()});
+      opening.settings.sumfile_algorithm_only.SetNoSave(true);
+      opening.settings.hash_sumfile_too.SetNoSave(false);
+      for (auto& setting : opening.settings.algorithms) setting.SetNoSave(false);
+      opening.AddFiles();
+      opening.ProcessFiles();
+      opening.WaitForCompletion();
+      check(opening.GetSumfileAlgorithm() == algorithm.Idx() && opening.GetFiles().size() == 1 &&
+            !opening.GetFiles().front()->GetError() && opening.GetFiles().front()->GetMatchState() == algorithm.Idx(),
+            "auto-select saved algorithm and verify its original file");
     }
     const auto sha256 = LegacyHashAlgorithm::IdxByName("SHA-256");
     for (const auto hash : {
@@ -629,6 +760,128 @@ static void file_hashing() {
   }
 }
 static INT_PTR CALLBACK empty_dialog(HWND, UINT, WPARAM, LPARAM) { return FALSE; }
+// Pause the last pool callback after it publishes the result. The coordinator
+// must not return from destruction until the callback has actually exited.
+static HANDLE callback_entered, callback_resume, callback_exited;
+static void pause_callback() {
+  SetEvent(callback_entered);
+  WaitForSingleObject(callback_resume, 5000);
+  SetEvent(callback_exited);
+}
+
+static void async_read_regressions() {
+  const auto path = root / L"async" / L"original.bin";
+  const auto spare = root / L"async" / L"original-old.bin";
+  const auto other = root / L"async" / L"other.bin";
+  const auto sha = LegacyHashAlgorithm::IdxByName("SHA-256");
+  const auto only_sha = [sha](Coordinator& c) {
+    c.settings.look_for_sumfiles.SetNoSave(false);
+    for (const auto& algorithm : LegacyHashAlgorithm::Algorithms())
+      c.settings.algorithms[algorithm.Idx()].SetNoSave(algorithm.Idx() == sha);
+    c.AddFiles();
+  };
+  write(path, "abc");
+  write(other, "abc");
+
+  // Exercise the two orders around the final slot release deterministically.
+  {
+    Coordinator c({path.wstring(), other.wstring()});
+    only_sha(c);
+    auto* a = c.GetFiles().front().get();
+    auto* b = c.GetFiles().back().get();
+    using Admission = ReadQueue::Admission;
+    ReadQueue queue(1);
+    check(queue.Acquire(a) == Admission::Start && !queue.Release(), "release before enqueue");
+    check(queue.Acquire(b) == Admission::Start && queue.Acquire(a) == Admission::Waiting,
+          "enqueue before final release");
+    check(queue.Release() == a && queue.Acquire(b) == Admission::Waiting, "handoff keeps slot reserved");
+    check(queue.Remove(b) && !queue.Remove(b) && !queue.Release(), "remove a cancelled waiter exactly once");
+    check(queue.Acquire(a) == Admission::Start && !queue.Release(), "slot budget restored");
+  }
+
+  {
+    Coordinator c({path.wstring()});
+    for (auto& flag : c.settings.algorithms) flag.SetNoSave(false);
+    c.AddFiles();
+    c.ProcessFiles();
+    c.WaitForCompletion();
+    check(c.GetFiles().front()->GetError() == ERROR_INVALID_PARAMETER && !c.GetProgress().processed,
+          "empty algorithm selection must not read any file blocks");
+  }
+
+  for (const DWORD error : {ERROR_NOT_ENOUGH_MEMORY, ERROR_INVALID_USER_BUFFER}) {
+    Coordinator c({path.wstring()});
+    only_sha(c);
+    c.AddFiles();
+    check(c.GetFiles().size() == 1 && c.GetProgress().total == 3, "preparation is repeatable");
+    FileHashTask::test_read_error = error;
+    c.ProcessFiles();
+    c.WaitForCompletion();
+    FileHashTask::test_read_error = ERROR_SUCCESS;
+    c.Cancel(true);
+    check(c.GetCompletedCount() == 1 && c.GetFiles().front()->GetError() == error &&
+          c.GetFiles().front()->GetHashResult()[sha].empty(), "failed submission finishes without a worker");
+  }
+
+  {
+    Coordinator c({path.wstring(), other.wstring()});
+    only_sha(c);
+    std::filesystem::rename(path, spare);
+    write(path, "xyz");
+    c.ProcessFiles();
+    c.WaitForCompletion();
+    auto* changed = c.GetFiles().front().get();
+    auto* good = c.GetFiles().back().get();
+    if (!changed->GetError()) std::swap(changed, good);
+    check(changed->GetError() == ERROR_FILE_INVALID && changed->GetHashResult()[sha].empty(),
+          "same path and size with a different file ID must not match");
+    check(!good->GetError() && !good->GetHashResult()[sha].empty(), "unchanged file still hashed");
+    const auto good_time = good->GetAttempts();
+    const auto good_hash = good->GetHashResult()[sha];
+    const auto failed_time = changed->GetAttempts();
+    check(good_time.size() == 24 && good_time.back() == 'Z', "attempt recorded in UTC");
+
+    std::filesystem::remove(other);
+    std::filesystem::remove(path);
+    for (auto& flag : c.settings.algorithms) flag.SetNoSave(false);
+    c.RetryErrors();
+    c.WaitForCompletion();
+    check(changed->GetError() && !good->GetError() && changed->GetAttempts().starts_with(failed_time + ","),
+          "failed retry retains successful file and previous attempt");
+    write(path, "xyz");
+    c.RetryErrors();
+    c.WaitForCompletion();
+    check(!changed->GetError() && changed->GetHashResult()[sha] == digest(*LegacyHashAlgorithm::ByName("SHA-256"), "xyz", 3),
+          "retry reads current bytes using the original algorithm");
+    check(good->GetAttempts() == good_time && good->GetHashResult()[sha] == good_hash,
+          "successful entry was neither reopened nor retimed");
+    check(c.GetCompletedCount() == 2 && c.GetProgress().total == 3 && c.GetProgress().processed == 3,
+          "retry progress reflects only the work retried");
+  }
+
+  for (bool single : {true, false}) {
+    auto c = std::make_unique<Coordinator>(std::list<std::wstring>{path.wstring()});
+    only_sha(*c);
+    if (!single) c->settings.algorithms[LegacyHashAlgorithm::IdxByName("MD5")].SetNoSave(true);
+    callback_entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    callback_resume = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    callback_exited = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    check(callback_entered && callback_resume && callback_exited, "callback barrier handles");
+    FileHashTask::test_after_finish = pause_callback;
+    c->ProcessFiles();
+    c->WaitForCompletion();
+    check(WaitForSingleObject(callback_entered, 5000) == WAIT_OBJECT_0, "paused after result publication");
+    std::thread resume([] { Sleep(100); SetEvent(callback_resume); });
+    c.reset();
+    const bool joined = WaitForSingleObject(callback_exited, 0) == WAIT_OBJECT_0;
+    resume.join();
+    FileHashTask::test_after_finish = nullptr;
+    for (const auto handle : {callback_entered, callback_resume, callback_exited}) CloseHandle(handle);
+    check(joined, "coordinator must join final pool callback before releasing the module");
+  }
+  std::puts("PASS: read slot handoff, submission failures, path replacement, failed-only retry and callback lifetime");
+}
+
 static void large_file_hashing() {
   // Exercise OVERLAPPED.OffsetHigh with a nonzero tail beyond 4 GiB.
   const auto file = root / L"sparse-over-4GiB.bin";
@@ -724,11 +977,35 @@ static void progress_text() {
       "completed progress formats the full size without ETA");
   std::puts("PASS: rendered progress text, Unicode separator, startup, cancellation and completion");
 }
+static void conflicting_labels() {
+  const auto dir = root / L"labels";
+  const auto file = dir / L"file.bin";
+  write(file, "abc");
+  const std::string sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  for (const auto suffix : {L"file.bin.sha256", L"list.sha256", L"list.hash"}) {
+    const auto list = dir / suffix;
+    const bool sidecar = list.filename() == L"file.bin.sha256";
+    const std::string label = list.extension() == L".hash" ? "md5" : "blake3";
+    write(list, "#" + label + "#file.bin#1970.01.01@00.00:00\n" + sha + " *file.bin\n");
+    Coordinator c({(sidecar ? file : list).wstring()});
+    c.settings.look_for_sumfiles.SetNoSave(sidecar);
+    c.settings.hash_sumfile_too.SetNoSave(false);
+    c.settings.algorithms[LegacyHashAlgorithm::IdxByName("SHA-256")].SetNoSave(true);
+    c.AddFiles();
+    c.ProcessFiles();
+    c.WaitForCompletion();
+    const auto rows = VerificationReport(c, std::vector<uint8_t>(32));
+    check(c.GetFiles().size() == 1 && c.GetFiles().front()->GetError() == ERROR_INVALID_DATA &&
+          oht::ResultExitCode(rows) == 3, "inconsistent checksum label must not be silently replaced");
+    std::filesystem::remove(list);
+  }
+}
 int main() {
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
   try {
     root = std::filesystem::temp_directory_path() / (L"OpenHashTabTests-" + std::to_wstring(GetCurrentProcessId()));
     std::filesystem::create_directories(root);
+    conflicting_labels();
     progress_text();
     network_responses();
     ownership();
@@ -740,6 +1017,7 @@ int main() {
     ed2k_boundaries();
     parsers();
     file_hashing();
+    async_read_regressions();
     large_file_hashing();
     dialog_templates();
     clipboard();

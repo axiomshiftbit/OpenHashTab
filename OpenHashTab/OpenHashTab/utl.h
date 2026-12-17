@@ -149,9 +149,10 @@ namespace utl {
 
   std::wstring GetClipboardText(HWND hwnd);
 
-  std::wstring SaveDialog(HWND hwnd, const wchar_t* defpath, const wchar_t* defname);
+  std::wstring SaveDialog(HWND hwnd, const wchar_t* defpath, const wchar_t* defname, bool overwrite = true);
 
-  DWORD SaveMemoryAsFile(const wchar_t* path, const void* p, size_t size);
+  DWORD SaveMemoryAsFile(const wchar_t* path, const void* p, size_t size,
+      const std::atomic<bool>* cancelled = nullptr, bool overwrite = true);
 
   std::wstring UTF8ToWide(const char* p);
   std::string WideToUTF8(const wchar_t* p);

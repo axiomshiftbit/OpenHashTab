@@ -8,39 +8,41 @@ Calculate and verify file hashes in Windows Explorer, a standalone window, or sc
 
 ## Install and use
 
-To install, download one **`.msi`** file matching your Windows architecture and installation scope. **x64** is for 64-bit Windows on Intel/AMD processors; **ARM64** is for Windows on Arm. **Machine** installs for all users and requires administrator privileges; **User** installs only for your account without administrator privileges.
+Download one MSI for **OpenHashTab 3.1.4**. Choose the row for your Windows architecture. **Machine** requires administrator privileges. **User** installs for your account without elevation.
 
-| Release file | Contents and purpose |
-| --- | --- |
-| `OpenHashTab-3.1.3-source.tar.gz` | Source code for version **3.1.3**, including the pinned submodules, in a gzip-compressed tar archive. For building or studying the code; installation does not require it. |
-| `OpenHashTab-3.1.3-Windows11-candidate.zip` | A ZIP bundle of all four MSI installers below, documentation, licenses, build information and SHA-256 checksums. **Windows11** identifies the target OS; **candidate** means a release candidate. Extract it and run the appropriate MSI; this is not a portable edition. |
-| `OpenHashTab_Machine_ARM64.msi` | Windows on Arm installer for **all users**; requires administrator privileges. |
-| `OpenHashTab_Machine_x64.msi` | Intel/AMD x64 installer for **all users**; requires administrator privileges. |
-| `OpenHashTab_User_ARM64.msi` | Windows on Arm installer for **the current user**, without administrator privileges. |
-| `OpenHashTab_User_x64.msi` | Intel/AMD x64 installer for **the current user**, without administrator privileges. |
+| Platform | Current account only | All users |
+| --- | --- | --- |
+| Intel or AMD, Windows x64 | `OpenHashTab_User_x64.msi` | `OpenHashTab_Machine_x64.msi` |
+| Windows on Arm, ARM64 | `OpenHashTab_User_ARM64.msi` | `OpenHashTab_Machine_ARM64.msi` |
 
-**3.1.3** is the application version. MSI filenames omit the version; download them from the release you want. **`.msi`** denotes a Windows Installer package. For example, on an Intel/AMD PC, choose `OpenHashTab_User_x64.msi` for your account or `OpenHashTab_Machine_x64.msi` for everyone. You only need one installer. Release candidates are unsigned; SHA-256 checksums accompany the downloads.
+For upgrades, keep the same **User** or **Machine** scope. The installer lets you deselect **Add Property Sheet Page**, **Add Context Menu** and **Register checksum file types** individually. To install for one user without registering checksum file types, run `msiexec /i OpenHashTab_User_x64.msi REMOVE=FileAssociations /qn` from the folder containing the MSI.
 
-Target: Windows 11 x64/ARM64. Testing also includes Windows 10 Enterprise LTSC on the local test machine; see Actions for the exact Windows 11 versions and results.
+MSI filenames omit the version. Download the installer from the release you want. The installers are unsigned. The `SHA256SUMS.txt` file inside the ZIP covers the four MSI packages. The file of the same name on the release page covers the two archives.
 
-1. Right-click a file → **Properties → Hashes**, or **Show more options → Hashes** in Windows 11.
-2. Choose algorithms in **Settings**. Paste a known hash into **Check against**; double-click a result to copy it.
-3. Use **Compare…** for two files/folders, **Verification report…** for CSV/JSON, or the regular export controls to create a checksum file.
+- `OpenHashTab-3.1.4-Windows11-candidate.zip` contains all four MSI packages, documentation, licenses, build information and SHA-256 checksums. Extract the archive and run the appropriate MSI.
+- `OpenHashTab-3.1.4-source.tar.gz` contains the source code and pinned submodules for building from source.
+
+OpenHashTab targets Windows 11 x64/ARM64. Local testing also covers Windows 10 Enterprise LTSC. See Actions for the Windows 11 versions and results.
+
+1. Right-click a file and select **Properties → Hashes**. In Windows 11 use **Show more options → Hashes** for the standalone window.
+2. Choose algorithms in **Settings**. Paste a known hash into **Check against** to compare it. Double-click a hash to copy it.
+3. Use **Export…** to create a checksum file for later verification. **Verification report…** saves the results as JSON or CSV.
 
 ## Features
 
-- **61 hash variants**, algorithm search, descriptions and selection presets.
-- File/folder comparison: matches, differences, missing entries, empty directories and read errors.
-- CSV/JSON reports: path, algorithm, expected and actual hash, status and error.
-- Progress with processed bytes, average speed, estimated time remaining and cancellation.
-- Checksum-file verification, export and clipboard; Unicode and long paths.
-- Optional VirusTotal lookup and a command-line interface.
+- **61 hash variants** with algorithm search, descriptions, presets and a **Restore defaults** button.
+- **Compare…** checks two files or folders. Select **Differences and errors**, search by path or hash and choose **Save visible rows**. The **Possible rename** column groups files with matching sizes and hashes under the same number. No files are moved.
+- **Retry errors** reads only the files that failed. The report records attempt times and the source of each expected hash. You can save a partial checksum list under a new name.
+- The results menu copies selected rows, filenames, full paths or hashes. **Show in folder** selects the file in Explorer.
+- Progress shows processed bytes, average speed and estimated time remaining. You can cancel an operation.
+- The CLI creates and verifies checksum files, compares folders and computes multiple hashes in a single read. Unicode and long paths are supported.
+- Optional VirusTotal lookup.
 
-Legacy checksums remain available for compatibility. The **Recommended** preset selects SHA-256 and BLAKE3; CRC/xxHash and legacy MD4/MD5/SHA-1 are not substitutes for modern cryptographic hashes.
+The **Recommended** preset selects SHA-256 and BLAKE3. Legacy checksums remain available for compatibility. [Algorithm parameters and sources](Algorithms/extended/README.md) · [Reference test vectors](tests/ExtendedHashVectors.md)
 
-[Algorithm parameters and sources](Algorithms/extended/README.md) · [Reference test vectors](tests/ExtendedHashVectors.md)
+In reports from the main window, `source` identifies the expected hash. A checksum list or a neighboring checksum file (`manifest`) takes precedence. The value from **Check against** (`input`) applies only to files without a reference value and requires confirmation. New optional fields include `attempts` (UTC timestamps), `rename_group` and `path_exact`. Read CSV columns by header name.
 
-**Upgrading:** recalculate ParallelHash checksums for nonempty files produced by the original version: its byte/bit length handling was incorrect.
+**When upgrading to 3.1.4**, review old SFV lists for filenames starting with `;` or containing two consecutive spaces. In a copy of the original list, prefix ambiguous relative names with `./`, for example `./;lost.txt 352441C2`. Preserve the original CRC and any spaces in the name. Run `verify --algorithm CRC32` and check that every expected file appears in the report. Recalculate K12-256, K12-264 and K12-512 hashes made by a 32-bit process for files of 32 TiB minus one byte or larger. Also recalculate ParallelHash hashes for nonempty files from the original implementation before the 3.1.2 fix.
 
 ## Supported hashes
 
@@ -75,21 +77,22 @@ All **61 variants** are listed below, using their names in the application. Diff
 
 ## Command line
 
-Example for a Machine installation:
+PowerShell example for a **Machine** installation. To verify a copy on another drive, move `checks.sha256` and the `Photos` folder together, keeping their relative locations.
 
 ```powershell
 $cli = 'C:\Program Files\OpenHashTab\OpenHashTabCLI.exe'
-& $cli hash 'C:\Data\file.iso'
+& $cli algorithms
+& $cli hash --algorithms 'SHA-256,BLAKE3' 'C:\Data\file.iso'
+& $cli manifest --algorithm SHA-256 --output 'C:\Data\checks.sha256' 'C:\Data\Photos'
 & $cli verify --algorithm SHA-256 'C:\Data\checks.sha256'
 & $cli compare --format json 'C:\Data\before' 'C:\Data\after'
-& $cli algorithms
 ```
 
-Exit codes: **0** success, **1** differences, **2** invalid arguments, **3** read/operation/output error, **4** cancelled. [Detailed guide, formats and limitations (Russian)](docs/Usage.md).
+Exit codes are **0** for success, **1** for differences, **2** for invalid arguments, **3** for a read, operation or output error and **4** for cancellation. [Detailed guide, formats and limitations (Russian)](docs/Usage.md).
 
 ## Screenshots
 
-Actual version 3.1.2 on the test machine, using demonstration files.
+OpenHashTab 3.1.4 with sample files.
 
 ![English main window with calculated hashes](docs/screenshots/main-en.png)
 

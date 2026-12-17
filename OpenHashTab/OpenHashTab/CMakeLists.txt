@@ -34,7 +34,6 @@ target_link_libraries(OpenHashTab PRIVATE
         AlgorithmsDlls
         LegacyAlgorithms
         ctre
-        concurrentqueue
         tiny-json
         ntdll.lib
         winhttp.lib

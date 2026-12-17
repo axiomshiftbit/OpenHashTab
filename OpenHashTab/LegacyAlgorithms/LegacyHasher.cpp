@@ -294,16 +294,15 @@ static constexpr uint64_t as_param[] = {Params...};
 
 LegacyHashAlgorithm::AlgorithmsType& LegacyHashAlgorithm::Algorithms() {
   // these are what I found with a quick FTP search
-  static const char* const no_exts[] = {nullptr};
   static const char* const crc32_exts[] = {"crc32", "sfv", nullptr};
   static const char* const md5_exts[] = {"md5", "md5sum", "md5sums", nullptr};
-  static const char* const ripemd160_exts[] = {"ripemd160", nullptr};
+  static const char* const ripemd160_exts[] = {"ripemd160", "ripemd160sum", nullptr};
   static const char* const sha1_exts[] = {"sha1", "sha1sum", "sha1sums", nullptr};
-  static const char* const sha224_exts[] = {"sha224", "sha224sum", nullptr};
+  static const char* const sha224_exts[] = {"sha224", "sha224sum", "sha224sums", nullptr};
   static const char* const sha256_exts[] = {"sha256", "sha256sum", "sha256sums", nullptr};
-  static const char* const sha384_exts[] = {"sha384", nullptr};
+  static const char* const sha384_exts[] = {"sha384", "sha384sum", "sha384sums", nullptr};
   static const char* const sha512_exts[] = {"sha512", "sha512sum", "sha512sums", nullptr};
-  static const char* const sha3_512_exts[] = {"sha3", "sha3-512", nullptr};
+  static const char* const sha3_512_exts[] = {"sha3", "sha3-512", "sha3sum", "sha3sums", nullptr};
 
   // i made these up so people don't complain about default filenames
   static const char* const sha3_224_exts[] = {"sha3-224", nullptr};
@@ -312,13 +311,13 @@ LegacyHashAlgorithm::AlgorithmsType& LegacyHashAlgorithm::Algorithms() {
   static const char* const k12_264_exts[] = {"k12-264", nullptr};
   static const char* const ph128_264_exts[] = {"ph128-264", nullptr};
   static const char* const ph256_528_exts[] = {"ph256-528", nullptr};
-  static const char* const blake3_exts[] = {"blake3", nullptr};
+  static const char* const blake3_exts[] = {"blake3", "blake3sum", nullptr};
   static const char* const blake2sp_exts[] = {"blake2sp", nullptr};
   static const char* const xxh32_exts[] = {"xxh32", nullptr};
   static const char* const xxh64_exts[] = {"xxh64", nullptr};
-  static const char* const xxh3_64_exts[] = {"xxh3-64", nullptr};
-  static const char* const xxh3_128_exts[] = {"xxh3-128", nullptr};
-  static const char* const md4_exts[] = {"md4", nullptr};
+  static const char* const xxh3_64_exts[] = {"xxh3-64", "xxh3", "xxh3sum", "xxhash3sum", nullptr};
+  static const char* const xxh3_128_exts[] = {"xxh3-128", "xxh128", "xxh128sum", "xxhash128sum", nullptr};
+  static const char* const md4_exts[] = {"md4", "md4sum", "md4sums", nullptr};
   static const char* const sha512_224_exts[] = {"sha512-224", nullptr};
   static const char* const sha512_256_exts[] = {"sha512-256", nullptr};
   static const char* const shake128_256_exts[] = {"shake128-256", nullptr};
@@ -351,10 +350,21 @@ LegacyHashAlgorithm::AlgorithmsType& LegacyHashAlgorithm::Algorithms() {
   static const char* const jh_512_exts[] = {"jh-512", nullptr};
   static const char* const whirlpool_exts[] = {"whirlpool", nullptr};
 
+  // Keep the generic .sums association but use a distinct default filename for each algorithm.
+  static const char* const crc64_exts[] = {"crc64.sums", nullptr};
+  static const char* const k12_256_exts[] = {"k12-256.sums", nullptr};
+  static const char* const k12_512_exts[] = {"k12-512.sums", nullptr};
+  static const char* const blake3_512_exts[] = {"blake3-512.sums", nullptr};
+  static const char* const gost2012_256_exts[] = {"gost2012-256.sums", nullptr};
+  static const char* const gost2012_512_exts[] = {"gost2012-512.sums", nullptr};
+  static const char* const ed2k_exts[] = {"ed2k.sums", nullptr};
+  static const char* const ed2k_old_exts[] = {"ed2k-old.sums", nullptr};
+  static const char* const quickxorhash_exts[] = {"quickxorhash.sums", nullptr};
+
   static LegacyHashAlgorithm algorithms[] =
     {
       {"CRC32", 4, crc32_exts, "CRC32"},
-      {"CRC64", 8, no_exts, "CRC64"},
+      {"CRC64", 8, crc64_exts, "CRC64"},
       {"XXH32", 4, xxh32_exts, "XXH32"},
       {"XXH64", 8, xxh64_exts, "XXH64"},
       {"XXH3-64", 8, xxh3_64_exts, "XXH3-64"},
@@ -373,17 +383,17 @@ LegacyHashAlgorithm::AlgorithmsType& LegacyHashAlgorithm::Algorithms() {
       {"SHA3-384", 48, sha3_384_exts, "Keccak", as_param<832, 768, 384, 0x06>},
       {"SHA3-512", 64, sha3_512_exts, "Keccak", as_param<576, 1024, 512, 0x06>},
       {"K12-264", 33, k12_264_exts, "K12", as_param<264>},
-      {"K12-256", 32, no_exts, "K12", as_param<256>},
-      {"K12-512", 64, no_exts, "K12", as_param<512>},
+      {"K12-256", 32, k12_256_exts, "K12", as_param<256>},
+      {"K12-512", 64, k12_512_exts, "K12", as_param<512>},
       {"PH128-264", 33, ph128_264_exts, "PH128", as_param<8192, 264>},
       {"PH256-528", 66, ph256_528_exts, "PH256", as_param<8192, 528>},
       {"BLAKE3", 32, blake3_exts, "BLAKE3", as_param<256>},
-      {"BLAKE3-512", 64, no_exts, "BLAKE3", as_param<512>},
-      {"GOST 2012 (256)", 32, no_exts, "GOST 2012 (256)"},
-      {"GOST 2012 (512)", 64, no_exts, "GOST 2012 (512)"},
-      {"eD2k", 16, no_exts, "eD2k"},
-      {"eD2k (Old)", 16, no_exts, "eD2k (Old)"},
-      {"QuickXorHash", 20, no_exts, "QuickXorHash"},
+      {"BLAKE3-512", 64, blake3_512_exts, "BLAKE3", as_param<512>},
+      {"GOST 2012 (256)", 32, gost2012_256_exts, "GOST 2012 (256)"},
+      {"GOST 2012 (512)", 64, gost2012_512_exts, "GOST 2012 (512)"},
+      {"eD2k", 16, ed2k_exts, "eD2k"},
+      {"eD2k (Old)", 16, ed2k_old_exts, "eD2k (Old)"},
+      {"QuickXorHash", 20, quickxorhash_exts, "QuickXorHash"},
       {"SHA-512/224", 28, sha512_224_exts, "SHA-512/224"},
       {"SHA-512/256", 32, sha512_256_exts, "SHA-512/256"},
       {"SHAKE128-256", 32, shake128_256_exts, "Keccak", as_param<1344, 256, 256, 0x1f>},

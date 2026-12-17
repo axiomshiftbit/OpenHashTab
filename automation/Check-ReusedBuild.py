@@ -5,10 +5,12 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 import tempfile
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+BUILD_ARTIFACTS = {"binaries-and-tests", "installers-candidate", "previous-installers-test-only"}
 ALLOWED = {
     ".github/workflows/retest-windows11.yml", ".github/workflows/windows11.yml",
     "automation/Check-ReusedBuild.py", "automation/Package.py",
@@ -34,6 +36,20 @@ def api(repository, path):
         return json.load(response)
 
 
+def require_artifacts(repository, run_id, names=BUILD_ARTIFACTS):
+    if not run_id.isdecimal():
+        raise ValueError("A numeric artifact run ID is required")
+    available = set()
+    for page in range(1, 101):
+        batch = api(repository, f"/actions/runs/{run_id}/artifacts?per_page=100&page={page}")["artifacts"]
+        available.update(item["name"] for item in batch if not item["expired"])
+        if names <= available:
+            return
+        if len(batch) < 100:
+            break
+    raise ValueError(f"Missing or expired artifacts in run {run_id}: " + ", ".join(sorted(names - available)))
+
+
 def get_jobs(repository, run_id):
     result = []
     for page in range(1, 101):
@@ -56,12 +72,24 @@ def check_retest_origin(run, repository):
         raise ValueError("Expected a completed trusted master retest")
 
 
-def verified_original_commit(log, original_run):
+def verified_build(log, allowed_sources):
     inputs = re.findall(r"^\S+ +BUILD_RUN: (\d+)$", log, re.M)
     commits = re.findall(r"^\S+ PASS: 6 successful prerequisite jobs; product/build inputs unchanged from ([0-9a-f]{40})\.$", log, re.M)
-    if inputs != [str(original_run)] or len(commits) != 1:
+    if len(inputs) != 1 or inputs[0] not in allowed_sources or len(commits) != 1:
         raise ValueError("No unique successful verification of the original build")
-    return commits[0]
+    return inputs[0], commits[0]
+
+
+def verified_original_commit(log, original_run):
+    return verified_build(log, {str(original_run)})[1]
+
+
+def verified_vm_source(log, original_run, artifact_run, commit):
+    # A prior VM may have run before recovery, or used this same recovery.
+    source, previous_commit = verified_build(log, {original_run, artifact_run})
+    if previous_commit != commit:
+        raise ValueError("Previously successful VM verified a different build")
+    return source
 
 
 def recoverable_build(repository, original_run, verification_run):
@@ -107,8 +135,7 @@ def vm_evidence(log, build_run, control_run, repository):
         if name in downloads or setting("repository") != repository:
             raise ValueError("Duplicate artifact or different repository")
         downloads[name] = setting("run-id")
-    expected = {name: str(build_run) for name in (
-        "binaries-and-tests", "installers-candidate", "previous-installers-test-only")}
+    expected = {name: str(build_run) for name in BUILD_ARTIFACTS}
     expected["windows-shell-control"] = str(control_run)
     if downloads != expected:
         raise ValueError("Previously successful VM used different artifacts")
@@ -148,7 +175,8 @@ def check_paths(changed, previous_shell, current_shell):
     # Only the independent Windows control may change in this compiled test.
     def without_control(source):
         start = source.index("static int windows_control() {")
-        end = source.index("int wmain(", start)
+        # The closing brace is flush left. Other shell tests can follow before wmain.
+        end = source.index("\n}", start)
         return source[:start] + source[end:]
     if without_control(previous_shell) != without_control(current_shell):
         raise ValueError("Shell integration tests changed outside the independent control")
@@ -193,6 +221,7 @@ def main():
     changed = subprocess.check_output(["git", "diff", "--name-only", commit, "HEAD"], cwd=ROOT, text=True).splitlines()
     previous_shell = subprocess.check_output(["git", "show", commit + ":tests/ShellTests.cpp"], cwd=ROOT, text=True)
     check_paths(changed, previous_shell, (ROOT / "tests/ShellTests.cpp").read_text())
+    require_artifacts(repository, identifier)
     outputs = {"build_commit": commit, "original_build_run": original_run}
     passed = os.environ.get("PASSED_VM_RUN", "")
     if passed:
@@ -204,8 +233,10 @@ def main():
         previous = api(repository, "/actions/runs/" + passed)
         check_retest_origin(previous, repository)
         prior_jobs = get_jobs(repository, passed)
-        successful_job(prior_jobs, "Verify unchanged product and completed prerequisites")
+        verification = successful_job(prior_jobs, "Verify unchanged product and completed prerequisites")
+        vm_source = verified_vm_source(job_log(repository, verification["id"]), original_run, identifier, commit)
         successful_job(prior_jobs, "Test snapshot persistence and rebuild Windows-only control")
+        require_artifacts(repository, passed, {"windows-shell-control"})
         vm = successful_job(prior_jobs, "windows11 / " + platform + " x64")
         prior_commit = previous["head_sha"]
         subprocess.run(["git", "merge-base", "--is-ancestor", prior_commit, "HEAD"], cwd=ROOT, check=True)
@@ -214,14 +245,14 @@ def main():
         check_vm_paths(vm_changes, old_policy, (ROOT / "automation/BehaviorEvents.ps1").read_text())
         # Fetch plain timestamps/lines rather than gh run view's step-name prefixes.
         log = job_log(repository, vm["id"])
-        evidence = vm_evidence(log, original_run, passed, repository)
+        evidence = vm_evidence(log, vm_source, passed, repository)
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "registry.json"
             path.write_text(json.dumps(evidence), encoding="utf-8")
             shell = "powershell" if os.name == "nt" else "pwsh"
             subprocess.run([shell, "-NoProfile", "-File", str(ROOT / "automation/Test-ReusedRegistry.ps1"),
                             "-Evidence", str(path)], cwd=ROOT, check=True)
-        metadata = {"run": int(passed), "job": vm["id"], "commit": prior_commit,
+        metadata = {"run": int(passed), "job": vm["id"], "commit": prior_commit, "artifact_run": int(vm_source),
                     "platform": platform, "registry_rechecked": True}
         outputs.update(control_run=passed, passed_vm=json.dumps(metadata, separators=(",", ":")))
         print(f"PASS: reused {platform} job {vm['id']}; unchanged VM/product inputs; actual registry records rechecked.")
@@ -233,4 +264,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--check-artifacts"]:
+        require_artifacts(os.environ["GITHUB_REPOSITORY"], os.environ["BUILD_RUN"])
+    else:
+        main()

@@ -17,6 +17,7 @@
 
 #include "https.h"
 #include "json.h"
+#include <charconv>
 
 utl::Version utl::GetLatestVersion() {
   HTTPRequest r{};
@@ -66,7 +67,15 @@ utl::Version utl::GetLatestVersion() {
 
   const auto ver = json_getValue(j_name);
   Version v{};
-  if (3 != sscanf_s(ver, "v%hu.%hu.%hu", &v.major, &v.minor, &v.patch))
+  const char* cursor = ver;
+  const auto end = ver + strlen(ver);
+  const auto component = [&](char prefix, uint16_t& value) {
+    if (cursor == end || *cursor++ != prefix) return false;
+    const auto result = std::from_chars(cursor, end, value);
+    cursor = result.ptr;
+    return result.ec == std::errc{};
+  };
+  if (!component('v', v.major) || !component('.', v.minor) || !component('.', v.patch) || cursor != end)
     throw std::runtime_error(FormatString(
       "Malformed version number: %s",
       ver

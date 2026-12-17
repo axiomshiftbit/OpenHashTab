@@ -1,6 +1,7 @@
 """Verify generated GUI translations, including missing/empty localized values."""
 import json
 import pathlib
+import re
 import subprocess
 import tempfile
 import unittest
@@ -9,6 +10,17 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class LocalizationGeneration(unittest.TestCase):
+    def test_translations_preserve_format_arguments(self):
+        locales = ROOT / "Localization"
+        english = json.loads((locales / "en-US.json").read_text(encoding="utf-8"))["strings"]
+        arguments = re.compile(r"%(?:hh|ll|[hlztj])?[diuoxXscf]")
+        for path in sorted(locales.glob("*.json")):
+            strings = json.loads(path.read_text(encoding="utf-8"))["strings"]
+            for key, original in english.items():
+                translated = strings.get(key) or original
+                self.assertEqual(arguments.findall(original), arguments.findall(translated),
+                                 f"{path.name} {key}")
+
     def configure(self, locales):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

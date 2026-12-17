@@ -8,8 +8,10 @@ import os
 import pathlib
 import re
 import signal
+import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -106,11 +108,102 @@ class CommandLine(unittest.TestCase):
         result = self.run_cli("hash", "--format", "csv", "--progress", name)
         rows = list(csv.DictReader(io.StringIO(result.stdout)))
         self.assertEqual(rows[0]["path"], "'" + name)
+        self.assertEqual(rows[0]["path_exact"], "UTF-8:" + name)
         self.assertEqual(rows[0]["actual"], hashlib.sha256(b"abc").hexdigest())
-        self.assertRegex(result.stderr, r"\d+/\d+ bytes")
+        self.assertTrue(result.stderr.endswith("3/3 bytes\n"), result.stderr)
         data = json.loads(self.run_cli("hash", name).stdout)
         self.assertEqual(data["schema_version"], 1)
         self.assertEqual(data["results"][0]["path"], name)
+
+    def test_multiple_algorithms_one_pass(self):
+        for payload in (b"", b"x" * (1024 * 1024 + 3)):
+            (self.root / "one").write_bytes(payload)
+            result = self.run_cli("hash", "--progress", "--algorithms", "SHA-256,BLAKE3,sha-256", "one")
+            rows = json.loads(result.stdout)["results"]
+            single = json.loads(self.run_cli("hash", "--algorithm", "BLAKE3", "one").stdout)["results"][0]
+            self.assertEqual([r["algorithm"] for r in rows], ["SHA-256", "BLAKE3"])
+            self.assertEqual(rows[0]["actual"], hashlib.sha256(payload).hexdigest())
+            self.assertEqual(rows[1], single)
+            self.assertTrue(result.stderr.endswith(f"{len(payload)}/{len(payload)} bytes\n"))
+        for args in (("--algorithms", "MD5,unknown"), ("--algorithms", "MD5,,SHA-1"),
+                     ("--algorithms", "MD5,", "--progress"), ("--algorithms", "SHA-1", "--algorithm", "MD5"),
+                     ("--algorithm", "MD5", "--algorithms", "SHA-1")):
+            self.run_cli("hash", *args, "missing", code=2)
+        self.run_cli("compare", "--algorithms", "MD5", "one", "one", code=2)
+
+    def test_manifest_round_trip_and_exclusion(self):
+        folder = self.root / "folder"
+        sub = folder / "вложенная папка"
+        sub.mkdir(parents=True)
+        (sub / "12").write_bytes(b"abc")
+        (folder / "empty").write_bytes(b"")
+        checksum = folder / "checks.sha256"
+        for _ in range(2):
+            self.run_cli("manifest", "--output", checksum, folder)
+            lines = checksum.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertIn(f"{hashlib.sha256(b'abc').hexdigest()} *вложенная папка/12", lines)
+        moved = folder.rename(self.root / "moved")
+        self.run_cli("verify", moved / checksum.name)
+        (moved / "empty").write_bytes(b"x")
+        self.run_cli("verify", moved / checksum.name, code=1)
+        self.run_cli("manifest", "--algorithm", "BLAKE3", "--output", "all.blake3", moved)
+        self.run_cli("verify", "--algorithm", "BLAKE3", "all.blake3")
+        self.run_cli("verify", "--algorithm", "SHA-256", "all.blake3", code=3)
+
+    def test_manifest_distinguishes_case_from_file_identity(self):
+        folder = self.root / "folder"
+        folder.mkdir()
+        (folder / "data").write_bytes(b"abc")
+        original = folder / "S.sha256"
+        original.write_bytes(b"previous")
+        output = folder / "s.sha256"
+        if output.exists():
+            self.run_cli("manifest", "--output", output, folder)
+            self.assertEqual(original.read_text(encoding="utf-8").splitlines(),
+                             [f"{hashlib.sha256(b'abc').hexdigest()} *data"])
+        else:
+            self.run_cli("manifest", "--output", output, folder, code=3)
+            self.assertFalse(output.exists())
+            self.assertEqual(original.read_bytes(), b"previous")
+
+    def test_invalid_manifest_preserves_previous_file(self):
+        old = self.root / "old.sha256"
+        old.write_bytes(b"old")
+        (self.root / "empty").mkdir()
+        for source in ("old.sha256", "missing", "empty"):
+            self.run_cli("manifest", "--output", old, source, code=3)
+            self.assertEqual(old.read_bytes(), b"old")
+        self.run_cli("manifest", "--output", "empty/checks.sha256", old, code=3)
+        self.assertFalse((self.root / "empty" / "checks.sha256").exists())
+        self.run_cli("manifest", old, code=2)
+        self.run_cli("manifest", "--output", old, old, old, code=2)
+        self.run_cli("manifest", "--algorithms", "SHA-256", "--output", old, old, code=2)
+        self.run_cli("hash", "--output", old, old, code=2)
+
+    def test_lossless_paths(self):
+        for name in ("=same", "'=same"):
+            (self.root / name).write_bytes(b"abc")
+        data = self.run_cli("hash", "--format", "csv", "=same", "'=same")
+        rows = list(csv.DictReader(io.StringIO(data.stdout)))
+        self.assertEqual(rows[0]["path"], rows[1]["path"])
+        self.assertEqual([r["path_exact"] for r in rows], ["UTF-8:=same", ""])
+        names = self.root / "names"
+        names.mkdir()
+        (names / "\ufffd.txt").write_bytes(b"abc")
+        (names / "\ud800.txt").write_bytes(b"xyz")
+        rows = json.loads(self.run_cli("hash", "names").stdout)["results"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len({r.get("path_exact") or r["path"] for r in rows}), 2)
+        self.assertTrue(any("d800" in r.get("path_exact", "") for r in rows))
+        self.run_cli("manifest", "--output", "bad.sha256", names, code=3)
+        self.assertFalse((self.root / "bad.sha256").exists())
+
+    def test_incomplete_installation_returns_an_operation_error(self):
+        copy = shutil.copy2(EXE, self.root)
+        result = subprocess.run([str(copy), "algorithms"], cwd=self.root, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 3)
+        self.assertIn(b"DLL", result.stderr)
 
     def test_options_and_literal_paths(self):
         (self.root / "--algorithm").write_bytes(b"abc")
@@ -155,6 +248,24 @@ class CommandLine(unittest.TestCase):
             row = json.loads(output)["results"][-1]
             self.assertEqual(row["status"], "cancelled")
             self.assertEqual(row["actual"], "")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+
+    def test_ctrl_break_during_report_finishes_json(self):
+        (self.root / "one").write_bytes(b"abc")
+        process = subprocess.Popen([str(EXE), "hash"] + ["one"] * 800, cwd=self.root, bufsize=0,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        try:
+            first = process.stdout.read(1)
+            self.assertEqual(first, b"{")
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+            time.sleep(0.2)  # Allow the console handler to run while the pipe is full.
+            output, error = process.communicate(timeout=15)
+            self.assertEqual(process.returncode, 4, error)
+            self.assertEqual(len(json.loads(first + output)["results"]), 800)
         finally:
             if process.poll() is None:
                 process.kill()

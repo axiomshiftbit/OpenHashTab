@@ -1,5 +1,4 @@
 <?define ProductName = "OpenHashTab"?>
-<!--<?define ProductVersion = "3.1.1"?>-->
 <?define ProductAuthor = "axiomshiftbit"?>
 <?define ProductHelpLink = "https://github.com/axiomshiftbit/OpenHashTab"?>
 <!--<?define BuildDirectory32 = "cmake-openhashtab-x86"?>-->
@@ -117,6 +116,12 @@
             Level="1">
             <ComponentGroupRef Id="ContextMenu" />
         </Feature>
+        <Feature Id="FileAssociations" InstallDefault="local" AllowAdvertise="no"
+            Title="Register checksum file types" Level="1"
+            Description="Register OpenHashTab for opening checksum lists. Disable this feature to leave existing file associations unchanged.">
+            <ComponentGroupRef Id="FileAssociations" />
+            <ComponentRef Id="StandaloneStub" />
+        </Feature>
         <Feature Id="Pdb" Title="Debug symbols" AllowAdvertise="no" Level="2">
             <ComponentGroupRef Id="Pdb" />
             <ComponentGroupRef Id="Pdb32" />
@@ -154,6 +159,7 @@
                 </RegistryKey>
                 <?endif?>
             </Component>
+            <?if $(sys.BUILDARCH) = x64?>
             <Component Id="AlgorithmsDll_SSE2">
                 <File Id="AlgorithmsDll_SSE2.dll"
                     Source="$(var.AlgorithmsDllsDirectory)\AlgorithmsDll_SSE2.dll" KeyPath="yes" />
@@ -166,10 +172,12 @@
                 <File Id="AlgorithmsDll_AVX512.dll"
                     Source="$(var.AlgorithmsDllsDirectory)\AlgorithmsDll_AVX512.dll" KeyPath="yes" />
             </Component>
+            <?else?>
             <Component Id="AlgorithmsDll_ARM64">
                 <File Id="AlgorithmsDll_ARM64.dll"
                     Source="$(var.AlgorithmsDllsDirectory)\AlgorithmsDll_ARM64.dll" KeyPath="yes" />
             </Component>
+            <?endif?>
         </ComponentGroup>
         <?endif?>
 
@@ -227,7 +235,11 @@
             <Component Id="StandaloneStub">
                 <File Id="StandaloneStub.exe" Source="$(var.BuildDirectory)\StandaloneStub.exe"
                     KeyPath="yes" />
+            </Component>
+        </ComponentGroup>
 
+        <ComponentGroup Id="FileAssociations" Directory="INSTALLDIR">
+            <Component Id="FileAssociations" Guid="ddeff58c-c307-4bf0-acb8-eaeb4f90fbcd">
                 <ProgId Id='OpenHashTab.sfv' Description='SFV File' Icon="StandaloneStub.exe"
                     IconIndex="0">
                     <Extension Id='sfv' ContentType='application/x-sfv'>
@@ -959,7 +971,7 @@
                     Name="OpenHashTab.whirlpool" Value="" Type="string" />
 
                 <RegistryKey Root="HKCR" Key="Applications\StandaloneStub.exe">
-                    <RegistryValue Name="FriendlyAppName" Value="OpenHashTab" Type="string" />
+                    <RegistryValue Name="FriendlyAppName" Value="OpenHashTab" Type="string" KeyPath="yes" />
                     <RegistryValue Key="SupportedTypes" Name=".blake2b-256" Value="" Type="string" />
                     <RegistryValue Key="SupportedTypes" Name=".blake2b-512" Value="" Type="string" />
                     <RegistryValue Key="SupportedTypes" Name=".blake2s-256" Value="" Type="string" />
@@ -1063,6 +1075,7 @@
                 <File Id="OpenHashTab64.pdb" Source="$(var.BuildDirectory)\OpenHashTab64.pdb"
                     KeyPath="yes" />
             </Component>
+            <?if $(sys.BUILDARCH) = x64?>
             <Component Id="AlgorithmsDll_SSE2Pdb">
                 <File Id="AlgorithmsDll_SSE2.pdb"
                     Source="$(var.AlgorithmsDllsDirectory)\AlgorithmsDll_SSE2.pdb" KeyPath="yes" />
@@ -1075,10 +1088,12 @@
                 <File Id="AlgorithmsDll_AVX512.pdb"
                     Source="$(var.AlgorithmsDllsDirectory)\AlgorithmsDll_AVX512.pdb" KeyPath="yes" />
             </Component>
+            <?else?>
             <Component Id="AlgorithmsDll_ARM64Pdb">
                 <File Id="AlgorithmsDll_ARM64.pdb"
                     Source="$(var.AlgorithmsDllsDirectory)\AlgorithmsDll_ARM64.pdb" KeyPath="yes" />
             </Component>
+            <?endif?>
         </ComponentGroup>
         <?endif?>
 

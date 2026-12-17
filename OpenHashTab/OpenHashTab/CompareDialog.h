@@ -12,12 +12,18 @@ class CompareDialog {
   std::atomic<bool> _cancelled{}, _done{};
   std::atomic<uint64_t> _processed{}, _total{};
   std::vector<oht::ResultRow> _rows;
+  std::vector<size_t> _visible;
+  int _sort{-1};
+  bool _descending{};
   std::exception_ptr _error;
   uint64_t _started{};
   bool _running{}, _closing{};
   void PickPath(int control, bool folder);
   void Start();
   void Poll();
+  void Refresh();
+  void ClearResults();
+  void SaveVisible();
   void Stop();
   void SetRunning(bool running);
 public:
