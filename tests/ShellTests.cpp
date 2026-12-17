@@ -248,6 +248,16 @@ static void CALLBACK inspect_settings(HWND, UINT, UINT_PTR timer, DWORD) {
   settings_checked &= settings_algorithm_controls(window);
   EndDialog(window, IDCANCEL);
 }
+struct PopupEvents {
+  bool opened{}, cancelled{}, deactivated{};
+};
+static LRESULT CALLBACK observe_popup(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR data) {
+  auto& events = *reinterpret_cast<PopupEvents*>(data);
+  if (message == WM_INITMENUPOPUP) events.opened = true;
+  if (message == WM_CANCELMODE) events.cancelled = true;
+  if (message == WM_ACTIVATEAPP && !wparam) events.deactivated = true;
+  return DefSubclassProc(window, message, wparam, lparam);
+}
 static void CALLBACK close_menu(HWND, UINT, UINT_PTR timer, DWORD) {
   menu_closed = EndMenu() != FALSE;
   KillTimer(nullptr, timer);
@@ -396,18 +406,34 @@ static bool window_and_popup_menus(IContextMenu* context) {
     return false;
   }
   DWORD before{};
-  for (unsigned attempt = 0; attempt < 18; ++attempt) {
+  unsigned interruptions = 0;
+  for (unsigned completed = 0; completed < 18;) {
     // Warm up common-control resources before checking USER handle growth.
-    if (attempt == 2) before = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    if (completed == 2 && !before) before = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
     menu_closed = false;
     const auto timer = SetTimer(nullptr, 0, 50, close_menu);
     if (!timer) return false;
+    PopupEvents events{};
+    if (!SetWindowSubclass(window, observe_popup, 1, reinterpret_cast<DWORD_PTR>(&events))) {
+      KillTimer(nullptr, timer);
+      return false;
+    }
     NMITEMACTIVATE click{};
     click.hdr = {list, IDC_HASH_LIST, NM_RCLICK};
     click.ptAction = {10, 10};
     SendMessageW(window, WM_NOTIFY, IDC_HASH_LIST, reinterpret_cast<LPARAM>(&click));
     KillTimer(nullptr, timer);
-    if (!menu_closed) return false;
+    if (!RemoveWindowSubclass(window, observe_popup, 1)) return false;
+    // Windows can dismiss the menu on focus loss before the test timer runs.
+    if (!menu_closed && events.opened && events.cancelled && events.deactivated && interruptions < 3) {
+      ++interruptions;
+      continue;
+    }
+    if (!events.opened || !menu_closed) {
+      std::fprintf(stderr, "FAIL: popup menu after %u cycles and %u interruptions\n", completed, interruptions);
+      return false;
+    }
+    ++completed;
   }
   const auto after = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
   if (!before || after > before + 2) {
