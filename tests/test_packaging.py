@@ -32,6 +32,16 @@ def git_output(command, **kwargs):
 
 
 class PackageTests(unittest.TestCase):
+    def test_custom_install_examples_select_features_covered_by_windows_tests(self):
+        installer_tests = (ROOT / "automation/Test-Install.ps1").read_text(encoding="utf-8")
+        for name in ("README.en.md", "docs/Usage.md"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            examples = re.findall(r'msiexec(?:\.exe)? /i [^\n]+?\.msi"? (.*?) /qn', text)
+            self.assertTrue(examples, name)
+            for example in examples:
+                self.assertIn("ADDLOCAL=ShExt", example, name)
+                self.assertIn(" " + example + '"', installer_tests, name)
+
     def test_bundle_matches_installer_bytes_and_contains_documentation_targets(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

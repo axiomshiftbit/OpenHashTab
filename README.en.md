@@ -15,7 +15,7 @@ Download one MSI for **OpenHashTab 3.1.4**. Choose the row for your Windows arch
 | Intel or AMD, Windows x64 | `OpenHashTab_User_x64.msi` | `OpenHashTab_Machine_x64.msi` |
 | Windows on Arm, ARM64 | `OpenHashTab_User_ARM64.msi` | `OpenHashTab_Machine_ARM64.msi` |
 
-For upgrades, keep the same **User** or **Machine** scope. The installer lets you deselect **Add Property Sheet Page**, **Add Context Menu** and **Register checksum file types** individually. To install for one user without registering checksum file types, run `msiexec /i OpenHashTab_User_x64.msi REMOVE=FileAssociations /qn` from the folder containing the MSI.
+For upgrades, keep the same **User** or **Machine** scope. The installer lets you deselect **Add Property Sheet Page**, **Add Context Menu** and **Register checksum file types** individually. To install for one user without registering checksum file types, run `msiexec /i OpenHashTab_User_x64.msi ADDLOCAL=ShExt,PropSheet,ContextMenu REMOVE=FileAssociations /qn` from the folder containing the MSI.
 
 MSI filenames omit the version. Download the installer from the release you want. The installers are unsigned. The `SHA256SUMS.txt` file inside the ZIP covers the four MSI packages. The file of the same name on the release page covers the two archives.
 

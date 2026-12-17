@@ -83,14 +83,14 @@ function Get-RegisteredDll([Microsoft.Win32.RegistryView]$View) {
         }
     } finally { $base.Dispose() }
 }
-function Assert-Integration([bool]$Enabled, [string]$Directory) {
+function Assert-Integration([bool]$Enabled, [string]$Directory, [bool]$Associations = $Enabled) {
     foreach ($handler in 'PropertySheetHandlers','ContextMenuHandlers') {
         if ((Test-Path "$classes\AllFilesystemObjects\shellex\$handler\$clsid") -ne $Enabled) {
             throw "Unexpected Explorer registration: $handler"
         }
     }
     $types = "$classes\Applications\StandaloneStub.exe\SupportedTypes"
-    if ($Enabled) {
+    if ($Associations) {
         $script:registeredExtensions = (Get-Item $types).GetValueNames()
         if ($registeredExtensions.Count -ne 80) { throw 'Incomplete list of registered checksum formats.' }
     } elseif ((Test-Path $types) -and (Get-Item $types).ValueCount) { throw 'Unexpected OpenHashTab file associations.' }
@@ -98,10 +98,10 @@ function Assert-Integration([bool]$Enabled, [string]$Directory) {
         $id = "OpenHashTab$ext"
         $open = "$classes\$id\shell\open\command"
         $with = Get-Item "$classes\$ext\OpenWithProgids" -ErrorAction SilentlyContinue
-        if (($null -ne $with -and $with.GetValueNames() -contains $id) -ne $Enabled) {
+        if (($null -ne $with -and $with.GetValueNames() -contains $id) -ne $Associations) {
             throw "Unexpected OpenWithProgids entry: $ext"
         }
-        if ($Enabled) {
+        if ($Associations) {
             if ((Get-Item $open).GetValue('') -ne ('"' + (Join-Path $Directory 'StandaloneStub.exe') + '" "%1"') -or
                 (Get-Item "$classes\$ext").GetValue('') -ne $id) { throw "Unexpected checksum command: $ext" }
         } else {
@@ -110,7 +110,7 @@ function Assert-Integration([bool]$Enabled, [string]$Directory) {
         }
     }
 }
-function Assert-Installed([string]$Scope, [string]$Product, [switch]$Minimal) {
+function Assert-Installed([string]$Scope, [string]$Product, [switch]$Minimal, [switch]$NoAssociations) {
     if ($installer.ProductState($Product) -ne 5) { throw "Product is not installed: $Scope" }
     $dll = Get-RegisteredDll Registry64
     $dll32 = Get-RegisteredDll Registry32
@@ -121,7 +121,7 @@ function Assert-Installed([string]$Scope, [string]$Product, [switch]$Minimal) {
     $directory32 = Split-Path $dll32
     $script:installedFiles = @(($directory, $directory32) | Select-Object -Unique |
         ForEach-Object { Get-ChildItem -LiteralPath $_ -File } | Select-Object -ExpandProperty FullName)
-    Assert-Integration (!$Minimal) $directory
+    Assert-Integration (!$Minimal) $directory (!$Minimal -and !$NoAssociations)
     foreach ($flavor in 'SSE2','AVX2','AVX512','ARM64') {
         $needed = ($Architecture -eq 'arm64') -eq ($flavor -eq 'ARM64')
         if ((Test-Path "$directory\AlgorithmsDll_$flavor.dll") -ne $needed -or
@@ -248,6 +248,12 @@ foreach ($scope in @($InstallScope)) {
     if ($created) { $null = New-Item $extension -Value 'InstallerTest.Previous' }
     try {
         $previousHandler = (Get-Item $extension).GetValue('')
+        Run-Msi "/i `"$package`" ADDLOCAL=ShExt,PropSheet,ContextMenu REMOVE=FileAssociations" "$scope-no-associations"
+        $null = Assert-Installed $scope $product -NoAssociations
+        if ((Get-Item $extension).GetValue('') -ne $previousHandler) { throw 'Installation changed the previous handler.' }
+        Run-Msi "/x $product" "$scope-no-associations-uninstall"
+        Assert-Uninstalled $product
+        if ((Get-Item $extension).GetValue('') -ne $previousHandler) { throw 'Uninstall changed the previous handler.' }
         Run-Msi "/i `"$package`" ADDLOCAL=ShExt,Pdb REMOVE=PropSheet,ContextMenu,FileAssociations" "$scope-custom"
         $null = Assert-Installed $scope $product -Minimal
         if ((Get-Item $extension).GetValue('') -ne $previousHandler) { throw 'Custom installation changed the handler.' }
