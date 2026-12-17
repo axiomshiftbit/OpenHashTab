@@ -253,9 +253,8 @@ INT_PTR SettingsDialog::DlgProc(UINT uMsg, WPARAM wParam, LPARAM lParam) {
           MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return TRUE;
       for (auto& algorithm : _settings->algorithms) algorithm.Reset();
       for (const auto& ctl : s_boxes) {
-        auto& setting = _settings->*ctl.setting;
-        setting.Reset();
-        Button_SetCheck(GetDlgItem(_hwnd, ctl.control_id), setting.Get());
+        (_settings->*ctl.setting).Reset();
+        Button_SetCheck(GetDlgItem(_hwnd, ctl.control_id), (_settings->*ctl.setting).Get());
       }
       for (const auto& e : HASH_COLOR_SETTING_MAP) {
         (_settings->*e.fg_enabled).Reset();

@@ -37,12 +37,20 @@ CLI_READ_SOURCES = {
 }
 
 
-CLI_READ_PINS = {
+CLI_FILE_PINS = {
     "2.27.2": CLI_READ_SOURCES,
     "2.27.4": {
         **CLI_READ_SOURCES,
         "OpenHashTab/OpenHashTab/BatchOperations.cpp": "0bd86a6444ccf98825bf5c7e44391b6e875db1d6ecaead78e1a9b78189225a59",
         "OpenHashTab/OpenHashTab/utl.cpp": "95e36e182c591e0d54fe528cd93ae4bec3dd6d14a392bae3c805e67c0022c1c6",
+    },
+    "2.27.7": {
+        "OpenHashTab/CLI/Main.cpp": "44b56c9e0b575c3529827cf7c3ec14e51f2227f537609ecbe0852351ff3f922c",
+        "OpenHashTab/CLI/CMakeLists.txt": "1845cf0e20b92cc326eb490d2cd29ea6e1315a125595503d23bd3a1ac19b6b97",
+        "OpenHashTab/OpenHashTab/BatchOperations.cpp": "de03d710c53ae613353e80ef27e48bb9845348ab179ecf16093e5b56cabee410",
+        "OpenHashTab/OpenHashTab/BatchOperations.h": "fff70ef152d32341052c198c063c17e9eed2fae5ee561b3ce4e144195cef15fc",
+        "OpenHashTab/OpenHashTab/utl.cpp": "7584eca7ea72306c5c1475a85117a26ec86215d63d2b37ee28ee5b4cfc11e7d8",
+        "OpenHashTab/OpenHashTab/utl.h": "3affc3e1e47cdec8cffa573b050eaf5da8d306fee5e900ec5113dccb3f54021b",
     },
 }
 # Hash the full ordered list of SARIF (URI, startLine) pairs. Each operation had
@@ -59,21 +67,63 @@ CLI_READ_ROUTES_2274 = {
 }
 
 
+# Local CLI, 2.27.7. Only the caller selects the input and --output. No
+# filename from a checksum record is used to choose the output. BatchOperations
+# reads link metadata (52), the old output identity (268) and the list (437).
+# SaveMemoryAsFile examines the link (312) and opens its own GUID-named sibling
+# for atomic publication (352, 380). Require exact source bytes and every step,
+# including the standard-library frames, for each of these six operations.
+CLI_FILE_ROUTES_2277 = {
+    ("OpenHashTab/OpenHashTab/BatchOperations.cpp", 52): {
+        "139ee8140e34132aab3ae2f9ff0b472705dbcf985e9d5fcc1cb4361b0d45aed0",
+        "b2995a2821692cdebe9b0fb73b2b05dda9353deb4eacc37fa551aef9b2d09e3a",
+    },
+    ("OpenHashTab/OpenHashTab/BatchOperations.cpp", 268): {
+        "87e2a992d93bdfa38c36611024d8fc2be09fc913a49beb8921116ffeea233c57",
+        "d2e01bd5f84a06ccc8a8bf9768355e309e0ff4339d23e646fe743b079b521900",
+    },
+    ("OpenHashTab/OpenHashTab/BatchOperations.cpp", 437): {
+        "87b08bd74719ca8c912b9aa30f18911e0184c8b9cc7583010dead56b71f9612a",
+        "c0866d49f22c9e9a1981704ba8a717d061c8c8185a0258f5715e2c8f193fed09",
+    },
+    ("OpenHashTab/OpenHashTab/utl.cpp", 312): {
+        "55c44bd29ea32f5086ec4ef66300934fdb3c9db48c531cfd6d4693d7b2582119",
+        "c425d0dc2d9858893fd12efe472dcca5d64879ab58b32d70b3ee0b47b381c94b",
+    },
+    ("OpenHashTab/OpenHashTab/utl.cpp", 352): {
+        "8da77ab0d67bab851f41d02b7a94c0b484540a4ca7ce69ec3b04376a6d08b2eb",
+        "da650a90b752644f2eaa5f5079d758c13fb9f9c6c58792da18cd5b00b965f424",
+    },
+    ("OpenHashTab/OpenHashTab/utl.cpp", 380): {
+        "15b72d978622d8e244e17be86cc2296e48e73f4e46bf2c12b0de0ea9895747e4",
+        "3af0fa6cfd244a80def08dd41d9b5fbba8217d8c4117ff8ea81edffb1f053e08",
+    },
+}
+
+
 def physical_point(location):
     physical = location.get("physicalLocation", {})
     return physical.get("artifactLocation", {}).get("uri"), physical.get("region", {}).get("startLine")
 
 
-def reviewed_cli_read(result, version, root):
+def reviewed_cli_file(result, version, root):
     identifier = result.get("ruleId", result.get("rule", {}).get("id"))
-    if version not in CLI_READ_PINS or identifier != "cpp/path-injection" or result.get("level", "warning") != "warning":
+    if version not in CLI_FILE_PINS or identifier != "cpp/path-injection" or result.get("level", "warning") != "warning":
         return False
     locations = result.get("locations", [])
     if len(locations) != 1:
         return False
     sink = physical_point(locations[0])
-    if sink[0] != "OpenHashTab/OpenHashTab/BatchOperations.cpp" or sink[1] not in (51, 258):
-        return False
+    if version == "2.27.7":
+        if sink not in CLI_FILE_ROUTES_2277:
+            return False
+        signatures = CLI_FILE_ROUTES_2277[sink]
+        source_line = 85
+    else:
+        if sink[0] != "OpenHashTab/OpenHashTab/BatchOperations.cpp" or sink[1] not in (51, 258):
+            return False
+        signatures = CLI_READ_ROUTES_2274[sink[1]] if version == "2.27.4" else None
+        source_line = 61
     flows = result.get("codeFlows", [])
     if not flows:
         return False
@@ -86,15 +136,15 @@ def reviewed_cli_read(result, version, root):
             if not steps:
                 return False
             route = [physical_point(step.get("location", {})) for step in steps]
-            if route[0] != ("OpenHashTab/CLI/Main.cpp", 61) or route[-1] != sink:
+            if route[0] != ("OpenHashTab/CLI/Main.cpp", source_line) or route[-1] != sink:
                 return False
-            if version == "2.27.4":
+            if signatures is not None:
                 signature = hashlib.sha256(json.dumps(route, separators=(",", ":")).encode()).hexdigest()
-                if signature not in CLI_READ_ROUTES_2274[sink[1]]:
+                if signature not in signatures:
                     return False
     return all((root / path).is_file() and
                hashlib.sha256((root / path).read_bytes().replace(b"\r\n", b"\n")).hexdigest() == digest
-               for path, digest in CLI_READ_PINS[version].items())
+               for path, digest in CLI_FILE_PINS[version].items())
 
 
 def reviewed_numeric_warning(notification, version, root):
@@ -151,9 +201,9 @@ def findings(document):
                 raise ValueError(f"SARIF result has no matching rule: {identifier}")
             rule = rules[identifier]
             level = result.get("level", rule.get("defaultConfiguration", {}).get("level", "warning"))
-            if level == "warning" and reviewed_cli_read(result, run["tool"]["driver"].get("semanticVersion"),
+            if level == "warning" and reviewed_cli_file(result, run["tool"]["driver"].get("semanticVersion"),
                                                        pathlib.Path(__file__).resolve().parents[1]):
-                print("CodeQL: reviewed argv-to-read-only-file false positive; pinned CLI sources verified.")
+                print("CodeQL: reviewed local file selection, pinned CLI sources and route verified.")
                 continue
             severity = rule.get("properties", {}).get("security-severity", "not assigned")
             print(f"{identifier}: {level}; security severity {severity}; {result['message']['text']}")
