@@ -11,7 +11,7 @@ if ($Stage -eq 'Start') {
     $null = New-Item -ItemType Directory $directory -Force
     $zip = Join-Path $directory 'Sysmon.zip'
     Invoke-WebRequest 'https://download.sysinternals.com/files/Sysmon.zip' -OutFile $zip -UseBasicParsing
-    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '00ecf1b46aec99299d3ae0bca79dc621458bd014b20b509d7c5c8e8c8611aa54') {
+    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '7f9a33d68973834b02f0b37409aaf46f1d0b69e5f2ea3b1b5006b48b9da8660c') {
         throw 'Sysmon download changed; review the new Microsoft release before updating its pin.'
     }
     Expand-Archive $zip $directory -Force
