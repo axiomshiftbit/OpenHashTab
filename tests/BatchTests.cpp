@@ -162,9 +162,25 @@ int wmain() {
     rows = oht::HashPaths({(left / L"broken-link.bin").wstring()}, *algorithm, cancelled);
     Check(oht::ResultExitCode(rows) == 3 && rows[0].actual.empty(), "broken link fails without a digest");
     const auto report = root / L"report.json";
+    Check(utl::ResolveOutputPath(L"\\\\server\\share\\dir\\out.txt") == L"\\\\?\\UNC\\server\\share\\dir\\out.txt",
+        "UNC output keeps its server and share");
+    Check(utl::ResolveOutputPath(L"\\\\server\\share").empty(), "a share root is not an output file");
+    Check(utl::ResolveOutputPath(L"\\\\.\\pipe\\name").empty(), "output must be a disk file");
+    Check(utl::ResolveOutputPath(report.wstring() + L'\0' + L"tail").empty(), "embedded null in output");
+    const auto literal = utl::MakePathLongCompatible(report.wstring()) + L".";
+    Check(utl::MakePathLongCompatible(literal) == literal, "extended input keeps its final dot");
     const std::string payload(2 * 1024 * 1024 + 7, 'z');
     Check(utl::SaveMemoryAsFile(report.c_str(), payload.data(), payload.size()) == 0 && fs::file_size(report) == payload.size(), "multi-chunk report write");
     Check(utl::SaveMemoryAsFile(report.c_str(), nullptr, 0) == 0 && fs::file_size(report) == 0, "empty report write");
+    for (const auto suffix : {L".", L" ", L":extra"}) {
+      const auto ambiguous = report.wstring() + suffix;
+      Check(utl::SaveMemoryAsFile(ambiguous.c_str(), "other", 5) == ERROR_INVALID_NAME && !fs::file_size(report),
+          "ambiguous report output must not replace the existing file");
+    }
+    const auto link = root / L"report-link.json";
+    Check(CreateSymbolicLinkW(link.c_str(), report.c_str(), 0) != FALSE, "create report link");
+    Check(utl::SaveMemoryAsFile(link.c_str(), "new", 3) == ERROR_SUCCESS && fs::is_symlink(link) &&
+        fs::file_size(report) == 3, "saving a report preserves the selected file link");
     fs::remove_all(root);
     std::puts("PASS: batch hashing, comparison, verification, paths, errors, cancellation, progress and report I/O");
     return 0;

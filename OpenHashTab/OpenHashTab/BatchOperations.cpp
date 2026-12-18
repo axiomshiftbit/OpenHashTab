@@ -39,6 +39,7 @@ struct FindHandle {
 static Entry Inspect(const std::wstring& path) {
   Entry result;
   result.path = utl::MakePathLongCompatible(path);
+  if (result.path.empty()) { result.error = ERROR_INVALID_NAME; return result; }
   WIN32_FILE_ATTRIBUTE_DATA data{};
   if (!GetFileAttributesExW(result.path.c_str(), GetFileExInfoStandard, &data)) result.error = GetLastError();
   else {
@@ -246,7 +247,11 @@ std::vector<ResultRow> CreateManifest(const std::wstring& path, const std::wstri
   Runner runner(algorithm, cancelled, std::move(progress));
   auto failure = runner.Row(output);
   if (runner.Cancel(failure)) return {failure};
-  const auto target = utl::MakePathLongCompatible(output);
+  const auto target = utl::ResolveOutputPath(output);
+  if (target.empty()) {
+    SetError(failure, ERROR_INVALID_NAME);
+    return {failure};
+  }
   const auto base = target.substr(0, target.find_last_of(L'\\') + 1);
   const auto declared = SumFileAlgorithm(target);
   if ((declared >= 0 && declared != algorithm.Idx()) || !_wcsicmp(fs::path(target).extension().c_str(), L".sfv")) {
@@ -262,13 +267,6 @@ std::vector<ResultRow> CreateManifest(const std::wstring& path, const std::wstri
   }
   if (replacing && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
     SetError(failure, ERROR_NOT_SUPPORTED);
-    return {failure};
-  }
-  // Keep an identity handle for alternate spellings, links and short aliases.
-  FileHandle existing(replacing ? CreateFileW(target.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE,
-      nullptr, OPEN_EXISTING, 0, nullptr) : INVALID_HANDLE_VALUE);
-  if (replacing && existing.value == INVALID_HANDLE_VALUE) {
-    SetError(failure, GetLastError());
     return {failure};
   }
   const auto inventory = Collect(path, cancelled);
@@ -318,6 +316,13 @@ std::vector<ResultRow> CreateManifest(const std::wstring& path, const std::wstri
   if (rows.empty()) {
     failure.status = ResultStatus::Error;
     failure.error = "No input file remains after excluding the manifest.";
+    return {failure};
+  }
+  // Keep an identity handle for alternate spellings, links and short aliases.
+  FileHandle existing(replacing ? CreateFileW(target.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE,
+      nullptr, OPEN_EXISTING, 0, nullptr) : INVALID_HANDLE_VALUE);
+  if (replacing && existing.value == INVALID_HANDLE_VALUE) {
+    SetError(failure, GetLastError());
     return {failure};
   }
   runner.Notify();
@@ -434,7 +439,9 @@ std::vector<ResultRow> VerifySumfile(const std::wstring& path, const LegacyHashA
   Runner runner(algorithm, cancelled, std::move(progress));
   auto failure = runner.Row(path);
   if (runner.Cancel(failure)) return {failure};
-  FileHandle file(CreateFileW(utl::MakePathLongCompatible(path).c_str(), GENERIC_READ, FILE_SHARE_READ,
+  const auto resolved = utl::MakePathLongCompatible(path);
+  if (resolved.empty()) { SetError(failure, ERROR_INVALID_NAME); return {failure}; }
+  FileHandle file(CreateFileW(resolved.c_str(), GENERIC_READ, FILE_SHARE_READ,
       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
   if (file.value == INVALID_HANDLE_VALUE) { SetError(failure, GetLastError()); return {failure}; }
   FileSumList sums;
@@ -446,7 +453,7 @@ std::vector<ResultRow> VerifySumfile(const std::wstring& path, const LegacyHashA
   }
   const auto error = TryParseSumFile(file.value, sums, path, &cancelled);
   if (error || sums.empty()) { SetError(failure, error ? error : ERROR_INVALID_DATA); return {failure}; }
-  const auto base = fs::path(utl::MakePathLongCompatible(path)).parent_path();
+  const auto base = fs::path(resolved).parent_path();
   std::vector<Entry> entries;
   for (const auto& [name, expected, declared] : sums) {
     if (runner.Cancel(failure)) return {failure};

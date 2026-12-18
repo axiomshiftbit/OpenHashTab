@@ -10,7 +10,7 @@ endif()
 target_compile_options(OpenHashTabCLI PRIVATE /EHsc)
 target_compile_definitions(OpenHashTabCLI PRIVATE UNICODE _UNICODE "CI_VERSION=\"${CI_VERSION}\"")
 target_link_libraries(OpenHashTabCLI PRIVATE LegacyAlgorithms AlgorithmsDlls ctre
-    ntdll comctl32 shlwapi comdlg32 shell32 ole32 uuid)
+    ntdll pathcch comctl32 shlwapi comdlg32 shell32 ole32 uuid)
 add_custom_command(TARGET OpenHashTabCLI POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_RUNTIME_DLLS:OpenHashTabCLI> $<TARGET_FILE_DIR:OpenHashTabCLI>
     COMMAND_EXPAND_LISTS)

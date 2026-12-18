@@ -12,142 +12,20 @@ spec.loader.exec_module(gate)
 
 
 class CodeQLResults(unittest.TestCase):
-    def test_cli_read_exception_requires_reviewed_source_and_flow(self):
-        result = {
-            "ruleId": "cpp/path-injection", "level": "warning",
-            "locations": [{"physicalLocation": {
-                "artifactLocation": {"uri": "OpenHashTab/OpenHashTab/BatchOperations.cpp"},
-                "region": {"startLine": 51}}}],
-            "codeFlows": [{"threadFlows": [{"locations": [{"location": {"physicalLocation": {
-                "artifactLocation": {"uri": "OpenHashTab/CLI/Main.cpp"},
-                "region": {"startLine": 61}}}}]}]}],
-        }
-        source = b"reviewed read-only source\n"
-        pins = {path: hashlib.sha256(source).hexdigest() for path in gate.CLI_READ_SOURCES}
-        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(gate.CLI_READ_SOURCES, pins, clear=True):
-            root = pathlib.Path(directory)
-            for path in pins:
-                (root / path).parent.mkdir(parents=True, exist_ok=True)
-                (root / path).write_bytes(source)
-            route = result["codeFlows"][0]["threadFlows"][0]["locations"]
-            route.append({"location": copy.deepcopy(result["locations"][0])})
-            for line in (51, 258):
-                result["locations"][0]["physicalLocation"]["region"]["startLine"] = line
-                route[-1]["location"]["physicalLocation"]["region"]["startLine"] = line
-                self.assertTrue(gate.reviewed_cli_file(result, "2.27.2", root))
-            for version in (None, "2.27.1", "2.27.3"):
-                self.assertFalse(gate.reviewed_cli_file(result, version, root))
-            wrong_end = copy.deepcopy(result)
-            wrong_end["codeFlows"][0]["threadFlows"][0]["locations"][-1]["location"]["physicalLocation"]["region"]["startLine"] = 51
-            changed = [wrong_end]
-            for key, values in (("ruleId", ["cpp/command-line-injection", "cpp/other"]),
-                                ("level", ["error", "note"]), ("locations", [[], result["locations"] * 2]),
-                                ("codeFlows", [[], [{}], {"threadFlows": []}])):
-                for value in values:
-                    item = copy.deepcopy(result)
-                    item[key] = [value] if key == "codeFlows" and isinstance(value, dict) else value
-                    changed.append(item)
-            for path, line in (("other.cpp", 51), ("OpenHashTab/OpenHashTab/BatchOperations.cpp", 52)):
-                item = copy.deepcopy(result)
-                sink = item["locations"][0]["physicalLocation"]
-                sink["artifactLocation"]["uri"] = path
-                sink["region"]["startLine"] = line
-                changed.append(item)
-            for path, line in (("network.cpp", 61), ("OpenHashTab/CLI/Main.cpp", 62)):
-                item = copy.deepcopy(result)
-                origin = item["codeFlows"][0]["threadFlows"][0]["locations"][0]["location"]["physicalLocation"]
-                origin["artifactLocation"]["uri"] = path
-                origin["region"]["startLine"] = line
-                changed.append(item)
-            item = copy.deepcopy(result)
-            item["codeFlows"][0]["threadFlows"][0]["locations"] = []
-            changed.append(item)
-            for item in changed:
-                with self.subTest(item=item):
-                    self.assertFalse(gate.reviewed_cli_file(item, "2.27.2", root))
-            for path in pins:
-                with self.subTest(source=path):
-                    (root / path).write_bytes(source.replace(b"\n", b"\r\n"))
-                    self.assertTrue(gate.reviewed_cli_file(result, "2.27.2", root))
-                    (root / path).write_bytes(b"changed source")
-                    self.assertFalse(gate.reviewed_cli_file(result, "2.27.2", root))
-                    (root / path).unlink()
-                    self.assertFalse(gate.reviewed_cli_file(result, "2.27.2", root))
-                    (root / path).write_bytes(source)
-            document = {"runs": [{"tool": {"driver": {"semanticVersion": "2.27.2", "rules": [
-                {"id": "cpp/path-injection", "defaultConfiguration": {"level": "warning"}}]}},
-                "results": [copy.deepcopy(result)]}]}
-            with mock.patch.object(gate, "__file__", str(root / "automation/Check-CodeQL.py")):
-                self.assertEqual(gate.findings(document), 0)
-                entry = document["runs"][0]
-                entry["results"][0]["message"] = {"text": "fixture"}
-                del entry["results"][0]["level"]
-                entry["tool"]["driver"]["rules"][0]["defaultConfiguration"]["level"] = "error"
-                self.assertEqual(gate.findings(document), 1)
-
-    def test_cli_file_selection_2277_requires_the_exact_reviewed_route(self):
-        main = "OpenHashTab/CLI/Main.cpp"
-        batch = "OpenHashTab/OpenHashTab/BatchOperations.cpp"
-        util = "OpenHashTab/OpenHashTab/utl.cpp"
-        route = [(main, 85), (main, 157), (main, 157), (main, 187), (main, 187),
-                 (batch, 432), (batch, 437), (util, 193), (util, 193),
-                 (batch, 437), (batch, 437), (batch, 437)]
-
-        def point(p):
-            return {"physicalLocation": {"artifactLocation": {"uri": p[0]}, "region": {"startLine": p[1]}}}
-
-        thread = {"locations": [{"location": point(p)} for p in route]}
-        result = {"ruleId": "cpp/path-injection", "level": "warning",
-                  "locations": [point(route[-1])], "codeFlows": [{"threadFlows": [thread]}]}
-        with tempfile.TemporaryDirectory() as directory:
-            root = pathlib.Path(directory)
-            (root / "fixture").write_bytes(b"unchanged")
-            pin = {"fixture": hashlib.sha256(b"unchanged").hexdigest()}
-            with mock.patch.dict(gate.CLI_FILE_PINS, {"2.27.7": pin}):
-                self.assertTrue(gate.reviewed_cli_file(result, "2.27.7", root))
-                self.assertFalse(gate.reviewed_cli_file(result, "2.27.8", root))
-                for field, value in (("ruleId", "another-rule"), ("level", "error"),
-                                     ("locations", [point((util, 352))]), ("codeFlows", [])):
-                    self.assertFalse(gate.reviewed_cli_file(dict(result, **{field: value}), "2.27.7", root))
-                thread["locations"][1] = {"location": point((main, 145))}
-                self.assertFalse(gate.reviewed_cli_file(result, "2.27.7", root))
-                thread["locations"][1] = {"location": point(route[1])}
-                (root / "fixture").write_bytes(b"changed")
-                self.assertFalse(gate.reviewed_cli_file(result, "2.27.7", root))
-
-    def test_2274_requires_complete_reviewed_route_and_source(self):
-        main = "OpenHashTab/CLI/Main.cpp"
-        batch = "OpenHashTab/OpenHashTab/BatchOperations.cpp"
-        util = "OpenHashTab/OpenHashTab/utl.cpp"
-        # Direct route for the caller-selected checksum file in the 2.27.4 SARIF.
-        route = [(main, 61), (main, 108), (main, 108), (main, 126), (main, 126),
-                 (batch, 253), (batch, 258), (util, 191), (util, 191),
-                 (batch, 258), (batch, 258), (batch, 258)]
-
-        def location(path, line):
-            return {"physicalLocation": {"artifactLocation": {"uri": path}, "region": {"startLine": line}}}
-
-        thread = {"locations": [{"location": location(path, line)} for path, line in route]}
-        result = {"ruleId": "cpp/path-injection", "level": "warning",
-                  "locations": [location(batch, 258)], "codeFlows": [{"threadFlows": [thread]}]}
-        source = b"fixture"
-        pins = {"fixture": hashlib.sha256(source).hexdigest()}
-        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(gate.CLI_FILE_PINS["2.27.4"], pins, clear=True):
-            root = pathlib.Path(directory)
-            (root / "fixture").write_bytes(source)
-            self.assertTrue(gate.reviewed_cli_file(result, "2.27.4", root))
-            self.assertFalse(gate.reviewed_cli_file(result, "2.27.2", root))
-            self.assertFalse(gate.reviewed_cli_file(result, "2.27.5", root))
-            # One unchecked thread or intermediate location invalidates the whole finding.
-            for index, replacement in ((0, location(main, 62)), (5, location(batch, 254)),
-                                       (-1, location(batch, 51))):
-                altered = copy.deepcopy(thread)
-                altered["locations"][index]["location"] = replacement
-                result["codeFlows"][0]["threadFlows"] = [thread, altered]
-                self.assertFalse(gate.reviewed_cli_file(result, "2.27.4", root))
-            result["codeFlows"][0]["threadFlows"] = [thread]
-            (root / "fixture").write_bytes(b"different")
-            self.assertFalse(gate.reviewed_cli_file(result, "2.27.4", root))
+    def test_cli_file_operations_cannot_bypass_findings(self):
+        rule = {"id": "cpp/path-injection", "defaultConfiguration": {"level": "warning"}}
+        for version in ("2.27.2", "2.27.4", "2.27.7"):
+            with self.subTest(version=version):
+                driver = {"semanticVersion": version, "rules": [rule]}
+                results = []
+                for name, line in (("BatchOperations.cpp", 268), ("utl.cpp", 312),
+                                   ("utl.cpp", 352), ("utl.cpp", 380)):
+                    location = {"physicalLocation": {
+                        "artifactLocation": {"uri": "OpenHashTab/OpenHashTab/" + name},
+                        "region": {"startLine": line}}}
+                    results.append({"ruleId": rule["id"], "locations": [location],
+                                    "message": {"text": "fixture"}})
+                self.assertEqual(gate.findings({"runs": [{"tool": {"driver": driver}, "results": results}]}), 4)
 
     def test_extension_rule_without_legacy_rule_index(self):
         sarif = {"runs": [{"tool": {"driver": {"name": "CodeQL"}, "extensions": [{"rules": [

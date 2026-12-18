@@ -190,18 +190,49 @@ bool utl::AreFilesTheSame(HANDLE a, HANDLE b) {
          && fia.nFileIndexHigh == fib.nFileIndexHigh;
 }
 
-std::wstring utl::MakePathLongCompatible(std::wstring file) {
-  if (file.empty() || file.rfind(L"\\\\?\\", 0) == 0 || file.rfind(L"\\\\.\\", 0) == 0)
-    return file;
-  const auto length = GetFullPathNameW(file.c_str(), 0, nullptr, nullptr);
-  if (!length) return file;
-  std::wstring absolute(length, L'\0');
-  const auto written = GetFullPathNameW(file.c_str(), length, absolute.data(), nullptr);
-  if (!written || written >= length) return file;
-  absolute.resize(written);
-  if (absolute.rfind(L"\\\\", 0) == 0)
-    return L"\\\\?\\UNC\\" + absolute.substr(2);
-  return L"\\\\?\\" + absolute;
+std::wstring utl::MakePathLongCompatible(const std::wstring& file) {
+  if (file.empty() || file.size() >= PATHCCH_MAX_CCH || file.find(L'\0') != file.npos) return {};
+
+  // Resolve relative names once. GetFullPathNameW would change literal trailing
+  // dots and spaces in extended paths, so keep their native segment spelling.
+  std::wstring absolute;
+  if (!file.starts_with(L"\\\\?\\")) {
+    const auto length = GetFullPathNameW(file.c_str(), 0, nullptr, nullptr);
+    if (!length || length > PATHCCH_MAX_CCH) return {};
+    absolute.resize(length);
+    const auto written = GetFullPathNameW(file.c_str(), length, absolute.data(), nullptr);
+    if (!written || written >= length) return {};
+    absolute.resize(written);
+    if (absolute.starts_with(L"\\\\.\\")) return {};
+  }
+  const auto& source = absolute.empty() ? file : absolute;
+  std::wstring path(std::min<size_t>(source.size() + 8, PATHCCH_MAX_CCH), L'\0');
+  if (FAILED(PathCchCanonicalizeEx(path.data(), path.size(), source.c_str(),
+      PATHCCH_ENSURE_IS_EXTENDED_LENGTH_PATH | PATHCCH_DO_NOT_NORMALIZE_SEGMENTS))) return {};
+  path.resize(wcslen(path.c_str()));
+  return path;
+}
+
+std::wstring utl::ResolveOutputPath(const std::wstring& file) {
+  // Never turn an ambiguous output name into an overwrite of another file.
+  if (file.empty() || file.back() == L'.' || file.back() == L' ') return {};
+  auto path = MakePathLongCompatible(file);
+  if (!path.starts_with(L"\\\\?\\") || path.back() == L'\\') return {};
+  size_t first;
+  if (path.size() >= 7 && ((path[4] >= L'A' && path[4] <= L'Z') || (path[4] >= L'a' && path[4] <= L'z')) &&
+      path[5] == L':' && path[6] == L'\\') {
+    first = 7;
+  } else if (_wcsnicmp(path.c_str(), L"\\\\?\\UNC\\", 8) == 0) {
+    const auto server = path.find(L'\\', 8);
+    if (server == path.npos || server == 8) return {};
+    const auto share = path.find(L'\\', server + 1);
+    if (share == path.npos || share == server + 1) return {};
+    first = 8;
+  } else {
+    return {};
+  }
+  if (path.find_first_of(L":/*?\"<>|", first) != path.npos) return {};
+  return path;
 }
 
 HANDLE utl::OpenForRead(const std::wstring& file, bool async) {
@@ -296,10 +327,9 @@ std::wstring utl::SaveDialog(HWND hwnd, const wchar_t* defpath, const wchar_t* d
 DWORD utl::SaveMemoryAsFile(const wchar_t* path, const void* p, size_t size,
     const std::atomic<bool>* cancelled, bool overwrite) {
   if (cancelled && cancelled->load()) return ERROR_CANCELLED;
-  auto target = MakePathLongCompatible(path);
+  auto target = ResolveOutputPath(path);
+  if (target.empty()) return ERROR_INVALID_NAME;
   auto slash = target.find_last_of(L'\\');
-  if (slash == target.npos || slash + 1 == target.size() || target.find(L':', slash + 1) != target.npos)
-    return ERROR_INVALID_NAME;
   auto attributes = GetFileAttributesW(target.c_str());
   const bool replacing = attributes != INVALID_FILE_ATTRIBUTES;
   if (replacing && !overwrite) return ERROR_FILE_EXISTS;
@@ -323,6 +353,8 @@ DWORD utl::SaveMemoryAsFile(const wchar_t* path, const void* p, size_t size,
       }
       CloseHandle(link);
       if (error) return error;
+      target = ResolveOutputPath(target);
+      if (target.empty()) return ERROR_INVALID_NAME;
       slash = target.find_last_of(L'\\');
       attributes = GetFileAttributesW(target.c_str());
       if (attributes == INVALID_FILE_ATTRIBUTES) return GetLastError();

@@ -36,6 +36,7 @@ target_link_libraries(OpenHashTab PRIVATE
         ctre
         tiny-json
         ntdll.lib
+        pathcch.lib
         winhttp.lib
         )
 

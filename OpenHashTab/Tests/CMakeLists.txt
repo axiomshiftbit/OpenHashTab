@@ -14,7 +14,7 @@ target_compile_definitions(CoreTests PRIVATE OHT_IO_TESTS UNICODE _UNICODE "CI_V
     CI_VERSION_MAJOR=${CI_VERSION_MAJOR} CI_VERSION_MINOR=${CI_VERSION_MINOR} CI_VERSION_PATCH=${CI_VERSION_PATCH})
 target_compile_options(CoreTests PRIVATE /EHsc)
 target_link_libraries(CoreTests PRIVATE LegacyAlgorithms AlgorithmsDlls ctre tiny-json
-    ntdll winhttp comctl32 shlwapi comdlg32 shell32 ole32 uuid)
+    ntdll pathcch winhttp comctl32 shlwapi comdlg32 shell32 ole32 uuid)
 add_executable(EncodingTests ../../tests/EncodingTests.cpp ${APP}/base64.cpp ../../Algorithms/crc64/crc64.cpp)
 target_include_directories(EncodingTests PRIVATE ${APP} ../../Algorithms/crc64)
 target_compile_options(EncodingTests PRIVATE /EHsc)
@@ -33,7 +33,7 @@ if(CMAKE_DISABLE_PRECOMPILE_HEADERS)
 endif()
 target_compile_definitions(BatchTests PRIVATE UNICODE _UNICODE)
 target_compile_options(BatchTests PRIVATE /EHsc)
-target_link_libraries(BatchTests PRIVATE LegacyAlgorithms AlgorithmsDlls ctre ntdll comctl32 shlwapi comdlg32 shell32 ole32 uuid)
+target_link_libraries(BatchTests PRIVATE LegacyAlgorithms AlgorithmsDlls ctre ntdll pathcch comctl32 shlwapi comdlg32 shell32 ole32 uuid)
 add_custom_command(TARGET BatchTests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_RUNTIME_DLLS:BatchTests> $<TARGET_FILE_DIR:BatchTests>
     COMMAND_EXPAND_LISTS)

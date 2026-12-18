@@ -151,6 +151,29 @@ class CommandLine(unittest.TestCase):
         self.run_cli("verify", "--algorithm", "BLAKE3", "all.blake3")
         self.run_cli("verify", "--algorithm", "SHA-256", "all.blake3", code=3)
 
+    def test_manifest_rejects_ambiguous_output_before_hashing(self):
+        source = self.root / "input.txt"
+        source.write_bytes(b"abc")
+        previous = self.root / "checks.sha256"
+        for suffix in (".", " ", ":other"):
+            with self.subTest(suffix=suffix):
+                previous.write_bytes(b"previous")
+                result = self.run_cli("manifest", "--progress", "--output", previous.name + suffix, source, code=3)
+                self.assertNotIn("3/3 bytes", result.stderr)
+                self.assertEqual(previous.read_bytes(), b"previous")
+                self.assertEqual(list(self.root.glob(".openhashtab-*.tmp")), [])
+
+    def test_manifest_normalizes_relative_and_extended_paths(self):
+        folder = self.root / "данные"
+        folder.mkdir()
+        (folder / "sample").write_bytes(b"abc")
+        checksum = self.root / "checks.sha256"
+        for output in (r"данные\..\checks.sha256", "\\\\?\\" + str(checksum)):
+            self.run_cli("manifest", "--output", output, folder)
+            self.run_cli("verify", output)
+            self.assertEqual(checksum.read_text(encoding="utf-8").splitlines(),
+                             [f"{hashlib.sha256(b'abc').hexdigest()} *данные/sample"])
+
     def test_manifest_distinguishes_case_from_file_identity(self):
         folder = self.root / "folder"
         folder.mkdir()

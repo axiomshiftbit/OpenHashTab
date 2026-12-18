@@ -141,7 +141,9 @@ namespace utl {
 
   bool AreFilesTheSame(HANDLE a, HANDLE b);
 
-  std::wstring MakePathLongCompatible(std::wstring file);
+  std::wstring MakePathLongCompatible(const std::wstring& file);
+
+  std::wstring ResolveOutputPath(const std::wstring& file);
 
   HANDLE OpenForRead(const std::wstring& file, bool async = false);
 
