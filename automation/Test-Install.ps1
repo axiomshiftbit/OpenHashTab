@@ -230,7 +230,7 @@ foreach ($scope in @($InstallScope)) {
     Run-Msi "/x $product" "$scope-uninstall"
     Assert-Uninstalled $product
 
-    foreach ($previous in '3.1.2', '3.1.3') {
+    foreach ($previous in '3.1.2', '3.1.3', '3.1.4') {
         $released = (Get-Item "$root\baseline\released-$previous\OpenHashTab_${scope}_${Architecture}.msi").FullName
         $releasedProduct = Read-MsiProperty $released 'ProductCode'
         if ((Read-MsiProperty $released 'ProductVersion') -ne $previous) { throw "Expected published $previous installer." }

@@ -8,7 +8,7 @@ Calculate and verify file hashes in Windows Explorer, a standalone window, or sc
 
 ## Install and use
 
-Download one MSI for **OpenHashTab 3.1.4**. Choose the row for your Windows architecture. **Machine** requires administrator privileges. **User** installs for your account without elevation.
+Download one MSI for **OpenHashTab 3.1.5**. Choose the row for your Windows architecture. **Machine** requires administrator privileges. **User** installs for your account without elevation.
 
 | Platform | Current account only | All users |
 | --- | --- | --- |
@@ -19,8 +19,8 @@ For upgrades, keep the same **User** or **Machine** scope. The installer lets yo
 
 MSI filenames omit the version. Download the installer from the release you want. The installers are unsigned. The `SHA256SUMS.txt` file inside the ZIP covers the four MSI packages. The file of the same name on the release page covers the two archives.
 
-- `OpenHashTab-3.1.4-Windows11-candidate.zip` contains all four MSI packages, documentation, licenses, build information and SHA-256 checksums. Extract the archive and run the appropriate MSI.
-- `OpenHashTab-3.1.4-source.tar.gz` contains the source code and pinned submodules for building from source.
+- `OpenHashTab-3.1.5-Windows11-candidate.zip` contains all four MSI packages, documentation, licenses, build information and SHA-256 checksums. Extract the archive and run the appropriate MSI.
+- `OpenHashTab-3.1.5-source.tar.gz` contains the source code and pinned submodules for building from source.
 
 OpenHashTab targets Windows 11 x64/ARM64. Local testing also covers Windows 10 Enterprise LTSC. See Actions for the Windows 11 versions and results.
 
@@ -42,7 +42,7 @@ The **Recommended** preset selects SHA-256 and BLAKE3. Legacy checksums remain a
 
 In reports from the main window, `source` identifies the expected hash. A checksum list or a neighboring checksum file (`manifest`) takes precedence. The value from **Check against** (`input`) applies only to files without a reference value and requires confirmation. New optional fields include `attempts` (UTC timestamps), `rename_group` and `path_exact`. Read CSV columns by header name.
 
-**When upgrading to 3.1.4**, review old SFV lists for filenames starting with `;` or containing two consecutive spaces. In a copy of the original list, prefix ambiguous relative names with `./`, for example `./;lost.txt 352441C2`. Preserve the original CRC and any spaces in the name. Run `verify --algorithm CRC32` and check that every expected file appears in the report. Recalculate K12-256, K12-264 and K12-512 hashes made by a 32-bit process for files of 32 TiB minus one byte or larger. Also recalculate ParallelHash hashes for nonempty files from the original implementation before the 3.1.2 fix.
+**When upgrading from a version earlier than 3.1.4**, review old SFV lists for filenames starting with `;` or containing two consecutive spaces. In a copy of the original list, prefix ambiguous relative names with `./`, for example `./;lost.txt 352441C2`. Preserve the original CRC and any spaces in the name. Run `verify --algorithm CRC32` and check that every expected file appears in the report. Recalculate K12-256, K12-264 and K12-512 hashes made by a 32-bit process for files of 32 TiB minus one byte or larger. Also recalculate ParallelHash hashes for nonempty files from the original implementation before the 3.1.2 fix.
 
 ## Supported hashes
 
