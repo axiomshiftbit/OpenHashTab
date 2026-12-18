@@ -20,8 +20,8 @@ checksum=$(jq -r --arg os "$CLIENT_OS" '.[$os].sha256' "$catalog")
 container=$(jq -r '.container' "$catalog")
 [[ "$url" == https://software-static.download.prss.microsoft.com/*.iso ]]
 echo "Downloading the official $CLIENT_OS evaluation ISO..."
-curl --fail --show-error --silent --proto '=https' --max-time 900 --retry 3 --write-out 'Downloaded %{size_download} bytes at %{speed_download} bytes/s\n' "$url" -o "$work/storage/windows.iso"
-printf '%s  %s\n' "$checksum" "$work/storage/windows.iso" | sha256sum -c -
+curl --fail --show-error --silent --proto '=https' --max-time 900 --retry 3 --write-out 'Downloaded %{size_download} bytes at %{speed_download} bytes/s\n' "$url" -o "$work/windows.iso"
+printf '%s  %s\n' "$checksum" "$work/windows.iso" | sha256sum -c -
 
 cp -r "$root/automation" "$root/binaries" "$root/installers" "$root/baseline" "$work/shared/"
 cp "$root/VERSION" "$work/shared/VERSION"
@@ -37,19 +37,24 @@ cleanup() {
   docker rm --force openhashtab-windows >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-echo "Starting the disposable $CLIENT_OS VM..."
-docker run --detach --name openhashtab-windows --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
-  --env RAM_SIZE=8G --env CPU_CORES=4 --env DISK_SIZE=64G \
-  --env DISK_FMT=qcow2 --env ALLOCATE=N --env BOOT_MODE=windows_secure \
-  --volume "$work/storage:/storage" --volume "$work/storage/windows.iso:/custom.iso:ro" \
-  --volume "$work/shared:/shared" --volume "$work/oem:/oem:ro" \
-  "$container"
+start_vm() {
+  echo "Starting the disposable $CLIENT_OS VM..."
+  docker run --detach --name openhashtab-windows --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
+    --env RAM_SIZE=8G --env CPU_CORES=4 --env DISK_SIZE=64G \
+    --env DISK_FMT=qcow2 --env ALLOCATE=N --env BOOT_MODE=windows_secure \
+    --volume "$work/storage:/storage" --volume "$work/windows.iso:/custom.iso:ro" \
+    --volume "$work/shared:/shared" --volume "$work/oem:/oem:ro" \
+    "$container"
+  boot_deadline=$((SECONDS + 1500))
+}
+start_vm
 
 # Stream only guest test output. No tokens, host home or Docker socket enter the VM.
 touch "$work/shared/guest.log"
 tail --follow=name --retry "$work/shared/guest.log" &
 log_pid=$!
 deadline=$((SECONDS + 9600))
+retried=false
 while (( SECONDS < deadline )); do
   if [[ -s "$work/shared/result.json" ]]; then
     kill "$log_pid" || true
@@ -58,6 +63,23 @@ while (( SECONDS < deadline )); do
     exit 0
   fi
   [[ $(docker inspect --format '{{.State.Running}}' openhashtab-windows) == true ]] || exit 1
+  # Retry once only if Windows never reached Guest.ps1. A started test
+  # keeps its disk across reboots and remains subject to the original deadline.
+  if (( SECONDS >= boot_deadline )) && [[ ! -s "$work/shared/guest.log" ]]; then
+    if [[ $retried == true ]]; then
+      echo 'No guest transcript after two 25-minute Windows startup attempts.' >&2
+      exit 1
+    fi
+    echo '::warning::No guest transcript in 25 minutes. Retrying Windows setup on a clean disk.'
+    docker logs openhashtab-windows --tail 30 || true
+    docker rm --force openhashtab-windows >/dev/null
+    # If the guest started during shutdown, fail instead of replaying tests.
+    [[ ! -s "$work/shared/guest.log" && ! -s "$work/shared/result.json" ]] || exit 1
+    sudo rm -rf -- "${work:?}/storage"
+    mkdir "$work/storage"
+    retried=true
+    start_vm
+  fi
   sleep 20
 done
 kill "$log_pid" || true
